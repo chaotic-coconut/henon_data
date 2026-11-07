@@ -16,6 +16,10 @@ namespace henon_data
     std::array<double, 3> lyapunov_exponents;
   };
 
+  // The exponents are returned in Gram-Schmidt order and are not sorted on purpose.
+  // From the generic starting frame this order is descending on chaotic orbits.
+  // A result that is not descending means a special case (for example a fixed point
+  // with nearly equal multipliers) or a bug. Sorting would hide it.
   constexpr lyapunov_result lyapunov(const henon_map &m, vec3 s, std::int64_t n_relax, std::int64_t n)
   {
     std::array<vec3, 3> v = {{{1. / 3., 2. / 3., 2. / 3.}, {2. / 3., 1. / 3., -2. / 3.}, {-2. / 3., 2. / 3., -1. / 3.}}};

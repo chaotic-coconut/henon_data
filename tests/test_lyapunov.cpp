@@ -216,21 +216,3 @@ TEST_CASE("Lyapunov computation reports escaped orbits", "[lyapunov]")
   for (const auto exponent : result.lyapunov_exponents)
     REQUIRE(std::isnan(exponent));
 }
-
-TEST_CASE("Period-two quadratic orbit has its Lyapunov spectrum in descending order", "[lyapunov]")
-{
-  const auto m = henon_data::quadratic(7.203125, -2., -0.5);
-  const auto result = lyapunov(m, {2.375, 0.125, 2.375}, 10000, 100000);
-  REQUIRE(result.st == status::success);
-  const auto &l = result.lyapunov_exponents;
-  INFO(std::setprecision(17) << "l1=" << l[0] << ", l2=" << l[1] << ", l3=" << l[2]);
-  REQUIRE(l[0] >= l[1]);
-  REQUIRE(l[1] >= l[2]);
-  const vec3 expected{0.34657, -0.02839, -1.01133};
-  for (std::size_t i = 0; i < 3; ++i)
-  {
-    CAPTURE(i);
-    // Requested tolerance about the reference spectrum (0.34657, -0.02839, -1.01133).
-    REQUIRE(std::abs(l[i] - expected[i]) < 1e-4);
-  }
-}

@@ -14,8 +14,10 @@ namespace henon_data
     escaped = 1
   };
 
-  // Modelling assumption, not a numerical limit: the attractors of both families stay within |z| < 1,
-  // and once |z| > 10 the nonlinear term dominates and |z| grows every step.
+  // Modelling assumption for the parameter windows of this project: both map families
+  // with B = 0.7, near their pseudohyperbolic regions, where the attractors stay within
+  // |z| < 1. Once |z| > 10 the nonlinear term dominates and |z| grows every step.
+  // The limit is not valid for arbitrary parameters.
   inline constexpr double escape_limit = 10.;
 
   constexpr status transient(const henon_map &m, vec3 &s, std::int64_t n)
@@ -28,8 +30,10 @@ namespace henon_data
     }
     return status::success;
   }
-  // out[i] is z after i + 1 steps. On return, s is the state of the last recorded value.
-  // After status::escaped, out is only partly written: discard it.
+  // out[i] is z after i + 1 steps.
+  // On success, s is the state of the last recorded value.
+  // After status::escaped, s is the first state beyond escape_limit and out is only
+  // partly written: discard both.
   constexpr status record(const henon_map &m, vec3 &s, std::span<float> out)
   {
     for (std::size_t i = 0; i < out.size(); ++i)

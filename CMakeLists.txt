@@ -12,14 +12,19 @@ endif()
 add_library(henon_data INTERFACE)
 target_compile_features(henon_data INTERFACE cxx_std_20)
 target_include_directories(henon_data INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_compile_options(henon_data INTERFACE -march=native -ffp-contract=off -Wall -Wextra -Wshadow)
-
-find_package(OpenMP REQUIRED)
-find_package(Catch2 3 CONFIG REQUIRED)
-
-add_executable(tests tests/test_smoke.cpp tests/test_henon.cpp tests/test_seed.cpp tests/test_orbit.cpp tests/test_lyapunov.cpp)
-target_link_libraries(tests PRIVATE henon_data OpenMP::OpenMP_CXX Catch2::Catch2WithMain)
+# -ffp-contract=off is part of the numerical contract: the header code compiles in the consumer,
+# and reproducible orbits depend on it.
+target_compile_options(henon_data INTERFACE -march=native -ffp-contract=off)
 
 include(CTest)
-include(Catch)
-catch_discover_tests(tests)
+if(BUILD_TESTING)
+    find_package(OpenMP REQUIRED)
+    find_package(Catch2 3 CONFIG REQUIRED)
+
+    add_executable(tests tests/test_smoke.cpp tests/test_henon.cpp tests/test_seed.cpp tests/test_orbit.cpp tests/test_lyapunov.cpp)
+    target_link_libraries(tests PRIVATE henon_data OpenMP::OpenMP_CXX Catch2::Catch2WithMain)
+    target_compile_options(tests PRIVATE -Wall -Wextra -Wshadow)
+
+    include(Catch)
+    catch_discover_tests(tests)
+endif()
