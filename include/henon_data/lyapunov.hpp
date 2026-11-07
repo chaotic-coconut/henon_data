@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 #include "henon_data/henon.hpp"
 #include "henon_data/orbit.hpp"
@@ -17,7 +18,7 @@ namespace henon_data
 
   constexpr lyapunov_result lyapunov(const henon_map &m, vec3 s, std::int64_t n_relax, std::int64_t n)
   {
-    std::array<vec3, 3> v = {{{1., 0., 0.}, {0., 1., 0.}, {0., 0., 1.}}};
+    std::array<vec3, 3> v = {{{1. / 3., 2. / 3., 2. / 3.}, {2. / 3., 1. / 3., -2. / 3.}, {-2. / 3., 2. / 3., -1. / 3.}}};
     vec3 sum_log_norms = {0., 0., 0.};
 
     for (std::int64_t i = 0; i < n_relax + n; ++i)
@@ -44,7 +45,9 @@ namespace henon_data
 
       s = m.step(s);
       if (!(std::abs(s[2]) < escape_limit))
-        return {status::escaped, {}};
+        return {
+            status::escaped,
+            {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN()}};
     }
 
     for (int k = 0; k < 3; ++k)

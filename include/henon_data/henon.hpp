@@ -1,5 +1,7 @@
 #pragma once
 
+#include <limits>
+
 #include "henon_data/utils.hpp"
 
 namespace henon_data
@@ -11,7 +13,7 @@ namespace henon_data
 
   struct henon_map
   {
-    double M1 = 0., M2 = 0., A = 0., B = 0., p = 0., q = 0., r = 0.;
+    double M1 = 0., M2 = 0., A = 0., B = std::numeric_limits<double>::quiet_NaN(), p = 0., q = 0., r = 0.;
 
     constexpr vec3 step(const vec3 &v) const
     {

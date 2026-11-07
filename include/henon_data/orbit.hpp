@@ -14,6 +14,8 @@ namespace henon_data
     escaped = 1
   };
 
+  // Modelling assumption, not a numerical limit: the attractors of both families stay within |z| < 1,
+  // and once |z| > 10 the nonlinear term dominates and |z| grows every step.
   inline constexpr double escape_limit = 10.;
 
   constexpr status transient(const henon_map &m, vec3 &s, std::int64_t n)
@@ -26,6 +28,8 @@ namespace henon_data
     }
     return status::success;
   }
+  // out[i] is z after i + 1 steps. On return, s is the state of the last recorded value.
+  // After status::escaped, out is only partly written: discard it.
   constexpr status record(const henon_map &m, vec3 &s, std::span<float> out)
   {
     for (std::size_t i = 0; i < out.size(); ++i)
@@ -33,7 +37,7 @@ namespace henon_data
       s = m.step(s);
       if (!(std::abs(s[2]) < escape_limit))
         return status::escaped;
-      out[i] = static_cast<float>(s[2]); // stores only the z-coordinate of the orbit, after i+1
+      out[i] = static_cast<float>(s[2]);
     }
     return status::success;
   }
