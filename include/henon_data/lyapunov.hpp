@@ -1,0 +1,54 @@
+#pragma once
+
+#include <cstdint>
+#include <cmath>
+
+#include "henon_data/utils.hpp"
+#include "henon_data/henon.hpp"
+#include "henon_data/orbit.hpp"
+
+namespace henon_data
+{
+  struct lyapunov_result
+  {
+    status st;
+    std::array<double, 3> lyapunov_exponents;
+  };
+
+  constexpr lyapunov_result lyapunov(const henon_map& m, vec3 s, std::int64_t n_relax, std::int64_t n)
+  {
+    std::array<vec3, 3> v = {{{1.,0.,0.},{0.,1.,0.},{0.,0.,1.}}};
+    vec3 sum_log_norms = {0., 0., 0.};
+
+    for (std::int64_t i = 0; i < n_relax + n; ++i)
+    {
+      const auto j = m.jacobian(s);
+      for (int k = 0; k < 3; ++k)
+        v[k] = m.apply_J(j, v[k]);
+
+      // Gram-Schmidt orthogonalization
+      for (int k = 0; k < 3; ++k)
+      {
+        for (int l = 0; l < k; ++l)
+        {
+          const double d = dot(v[k], v[l]);
+          for (int c = 0; c < 3; ++c)
+            v[k][c] -= d * v[l][c];
+        }
+        const double norm = std::sqrt(dot(v[k], v[k]));
+        if (i >= n_relax)
+          sum_log_norms[k] += std::log(norm);
+        for (int c = 0; c < 3; ++c)
+          v[k][c] /= norm;
+      }
+
+      s = m.step(s);
+      if (!(std::abs(s[2]) < escape_limit))
+        return {status::escaped, {}};
+    }
+
+    for (int k = 0; k < 3; ++k)
+      sum_log_norms[k] /= n;
+    return {status::success, sum_log_norms};
+  }
+}

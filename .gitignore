@@ -1,0 +1,6 @@
+build*/
+.cache/
+data/
+*.parquet
+perf.data*
+heaptrack.*
