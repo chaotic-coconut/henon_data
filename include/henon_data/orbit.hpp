@@ -1,22 +1,22 @@
 #pragma once
 
-#include <cstdint>
 #include <cmath>
+#include <cstdint>
 #include <span>
 
 #include "henon_data/henon.hpp"
 
 namespace henon_data
 {
-enum class status : std::uint8_t
-{
-  success = 0,
-  escaped = 1
-};
+  enum class status : std::uint8_t
+  {
+    success = 0,
+    escaped = 1
+  };
 
-inline constexpr double escape_limit = 10.;
+  inline constexpr double escape_limit = 10.;
 
-  constexpr status transient(const henon_map& m, vec3& s, std::int64_t n)
+  constexpr status transient(const henon_map &m, vec3 &s, std::int64_t n)
   {
     for (std::int64_t i = 0; i < n; ++i)
     {
@@ -26,14 +26,14 @@ inline constexpr double escape_limit = 10.;
     }
     return status::success;
   }
-  constexpr status record(const henon_map& m, vec3& s, std::span<float> out)
+  constexpr status record(const henon_map &m, vec3 &s, std::span<float> out)
   {
     for (std::size_t i = 0; i < out.size(); ++i)
     {
       s = m.step(s);
       if (!(std::abs(s[2]) < escape_limit))
         return status::escaped;
-      out[i] = static_cast<float>(s[2]);  // stores only the z-coordinate of the orbit, after i+1
+      out[i] = static_cast<float>(s[2]); // stores only the z-coordinate of the orbit, after i+1
     }
     return status::success;
   }

@@ -1,11 +1,11 @@
 #pragma once
 
-#include <cstdint>
 #include <cmath>
+#include <cstdint>
 
-#include "henon_data/utils.hpp"
 #include "henon_data/henon.hpp"
 #include "henon_data/orbit.hpp"
+#include "henon_data/utils.hpp"
 
 namespace henon_data
 {
@@ -15,9 +15,9 @@ namespace henon_data
     std::array<double, 3> lyapunov_exponents;
   };
 
-  constexpr lyapunov_result lyapunov(const henon_map& m, vec3 s, std::int64_t n_relax, std::int64_t n)
+  constexpr lyapunov_result lyapunov(const henon_map &m, vec3 s, std::int64_t n_relax, std::int64_t n)
   {
-    std::array<vec3, 3> v = {{{1.,0.,0.},{0.,1.,0.},{0.,0.,1.}}};
+    std::array<vec3, 3> v = {{{1., 0., 0.}, {0., 1., 0.}, {0., 0., 1.}}};
     vec3 sum_log_norms = {0., 0., 0.};
 
     for (std::int64_t i = 0; i < n_relax + n; ++i)
@@ -51,4 +51,4 @@ namespace henon_data
       sum_log_norms[k] /= n;
     return {status::success, sum_log_norms};
   }
-}
+} // namespace henon_data
