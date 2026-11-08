@@ -219,6 +219,57 @@ TEST_CASE("Analysis detects convergence to stable fixed points", "[analysis]")
   }
 }
 
+TEST_CASE("Analysis starting near a saddle is not mistaken for a fixed point", "[analysis]")
+{
+  const auto a = analyze(cubic(-0.9, 0.9), {1e-13, 1e-13, 1e-13}, analysis_options{});
+  REQUIRE(a.st == status::success);
+}
+
+TEST_CASE("Analysis options validation names invalid fields", "[analysis]")
+{
+  analysis_options opt;
+  SECTION("defaults are valid")
+  {
+    REQUIRE(validate(opt).empty());
+    return;
+  }
+  std::string field;
+  SECTION("negative transient")
+  {
+    opt.n_transient = -1;
+    field = "n_transient";
+  }
+  SECTION("insufficient relaxation")
+  {
+    opt.n_relax = 999;
+    field = "n_relax";
+  }
+  SECTION("zero measurement length")
+  {
+    opt.n_steps = 0;
+    field = "n_steps";
+  }
+  SECTION("zero segment length")
+  {
+    opt.segment = 0;
+    field = "segment";
+  }
+  SECTION("window longer than measurement")
+  {
+    opt.window_length = opt.n_steps + 1;
+    field = "window_length";
+  }
+  SECTION("histograms without angles")
+  {
+    opt.histogram_bins = 10;
+    opt.angles = false;
+    field = "histogram_bins";
+  }
+  const auto message = validate(opt);
+  REQUIRE_FALSE(message.empty());
+  REQUIRE(message.find(field) != std::string::npos);
+}
+
 TEST_CASE("Reference analyses classify as pseudohyperbolic", "[analysis]")
 {
   for (std::uint64_t system = 0; system < maps.size(); ++system)

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "henon_data/henon.hpp"
@@ -21,10 +22,30 @@ namespace henon_data
     std::int64_t n_relax = 10'000;     // vector relaxation, also the backward overlap per segment
     std::int64_t n_steps = 1'000'000;  // measurement length
     std::int64_t segment = 1'000'000;  // memory chunk of the backward pass; does not change results
-    bool angles = true;                // backward pass: min_beta1, min_beta2
-    std::size_t histogram_bins = 0;    // 0: off; used only when angles is true
-    std::int64_t window_length = 0;    // 0: off; must be <= n_steps
+    // With angles on, the forward pass runs n_relax steps beyond the measurement for the backward overlap.
+    // The orbit must also survive them; an escape there discards the run.
+    bool angles = true;             // backward pass: min_beta1, min_beta2
+    std::size_t histogram_bins = 0; // 0: off; used only when angles is true
+    std::int64_t window_length = 0; // 0: off; must be <= n_steps
   };
+
+  inline std::string validate(const analysis_options &opt)
+  {
+    if (opt.n_transient < 0)
+      return "n_transient must be >= 0";
+    // Backward vectors restart in every segment and need at least 1000 overlap steps to converge.
+    if (opt.n_relax < 1000)
+      return "n_relax must be >= 1000";
+    if (opt.n_steps <= 0)
+      return "n_steps must be > 0";
+    if (opt.segment <= 0)
+      return "segment must be > 0";
+    if (opt.window_length < 0 || opt.window_length > opt.n_steps)
+      return "window_length must be between 0 and n_steps";
+    if (opt.histogram_bins != 0 && !opt.angles)
+      return "histogram_bins requires angles";
+    return {};
+  }
 
   struct log_histogram
   {
@@ -60,6 +81,7 @@ namespace henon_data
       result.lyapunov_exponents = {nan, nan, nan};
       return result;
     };
+    std::int64_t small_steps = 0;
     for (std::int64_t i = 0; i < opt.n_transient; ++i)
     {
       const auto next = m.step(s);
@@ -68,7 +90,10 @@ namespace henon_data
       double change = 0.;
       for (int c = 0; c < 3; ++c)
         change = std::max(change, std::abs(next[c] - s[c]));
-      if (change < 1e-12)
+      // One small step is not enough: an orbit that starts near a saddle moves slowly at first.
+      // 1000 consecutive steps cover unstable multipliers down to about 1.01.
+      small_steps = change < 1e-12 ? small_steps + 1 : 0;
+      if (small_steps >= 1000)
         return failed(status::fixed_point);
       s = next;
     }
@@ -132,7 +157,7 @@ namespace henon_data
       }
       const auto bin = [](log_histogram &h, double x)
       {
-        if (x < std::pow(10., h.log10_lo))
+        if (!(x >= std::pow(10., h.log10_lo)))
           ++h.below;
         else
         {
