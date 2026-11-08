@@ -258,3 +258,40 @@ TEST_CASE("Generator refuses to resume chunks written by a different build", "[g
       (root / "points/part-00000.parquet").string() + " was written by a different config or build; use a new output directory";
   REQUIRE_THROWS_MATCHES(run(cfg, {"b", "test-compiler", "Release"}, progress), std::runtime_error, Catch::Matchers::Message(message));
 }
+
+TEST_CASE("Generator refuses foreign windows metadata during resume", "[generator]")
+{
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("henon-resume-foreign-windows-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  REQUIRE(std::filesystem::create_directory(root));
+  const temporary_directory cleanup{root};
+  const auto cfg = parse_config(small_config(root / "a"));
+  const auto other = parse_config(small_config(root / "b"));
+  std::ostringstream progress;
+  REQUIRE(run(cfg, {"a", "test-compiler", "Release"}, progress).chunks_computed == 2);
+  REQUIRE(run(other, {"b", "test-compiler", "Release"}, progress).chunks_computed == 2);
+  const auto windows = root / "a/windows/part-00000.parquet";
+  std::filesystem::copy_file(root / "b/windows/part-00000.parquet", windows, std::filesystem::copy_options::overwrite_existing);
+  const auto message = windows.string() + " was written by a different config or build; use a new output directory";
+  REQUIRE_THROWS_MATCHES(run(cfg, {"a", "test-compiler", "Release"}, progress), std::runtime_error, Catch::Matchers::Message(message));
+}
+
+TEST_CASE("Generator validates later chunks before recomputing an incomplete chunk", "[generator]")
+{
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("henon-resume-preflight-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  REQUIRE(std::filesystem::create_directory(root));
+  const temporary_directory cleanup{root};
+  const auto cfg = parse_config(small_config(root));
+  std::ostringstream progress;
+  REQUIRE(run(cfg, {"a", "test-compiler", "Release"}, progress).chunks_computed == 2);
+  const auto windows = root / "windows/part-00000.parquet";
+  REQUIRE(std::filesystem::remove(windows));
+  SECTION("existing config") {}
+  SECTION("missing config") { REQUIRE(std::filesystem::remove(root / "config.toml")); }
+  const bool had_config = std::filesystem::exists(root / "config.toml");
+  REQUIRE_THROWS_AS(run(cfg, {"b", "test-compiler", "Release"}, progress), std::runtime_error);
+  REQUIRE_FALSE(std::filesystem::exists(windows));
+  REQUIRE(std::filesystem::exists(root / "config.toml") == had_config);
+  REQUIRE_FALSE(std::filesystem::exists(root / "config.toml.tmp"));
+}

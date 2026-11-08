@@ -66,11 +66,9 @@ namespace henon_data
     const auto chunks = chunk_count(cfg);
     const auto pixel_chunks = std::views::iota(std::int64_t{0}, pixels) | std::views::chunk(cfg.chunk_pixels);
     const std::filesystem::path directory(cfg.directory);
-    std::filesystem::create_directories(directory / "points");
-    if (cfg.analysis.window_length > 0)
-      std::filesystem::create_directories(directory / "windows");
     const auto config_path = directory / "config.toml";
-    if (std::filesystem::exists(config_path))
+    const bool config_exists = std::filesystem::exists(config_path);
+    if (config_exists)
     {
       std::ifstream input(config_path, std::ios::binary);
       if (!input)
@@ -81,7 +79,43 @@ namespace henon_data
       if (existing != cfg.text)
         throw std::runtime_error("output directory belongs to a different config");
     }
-    else
+    const auto metadata =
+        arrow::key_value_metadata({"config_toml", "git_hash", "compiler", "build_type", "regime_names", "status_names"},
+                                  {cfg.text, build.git_hash, build.compiler, build.build_type,
+                                   "0:escaped,1:regular,2:chaotic,3:pseudohyperbolic,4:hyperbolic", "0:success,1:escaped,2:fixed_point"});
+    const auto check_metadata = [&](const std::filesystem::path &path)
+    {
+      const auto source = output_detail::unwrap(arrow::io::ReadableFile::Open(path.string()));
+      const auto footer = parquet::ReadMetaData(source);
+      const auto stored = footer->key_value_metadata();
+      for (const auto key : {"config_toml", "git_hash", "compiler", "build_type"})
+      {
+        const auto expected = output_detail::unwrap(metadata->Get(key));
+        const auto actual = stored ? stored->Get(key) : arrow::Result<std::string>(arrow::Status::KeyError(key));
+        if (!actual.ok() || *actual != expected)
+          throw std::runtime_error(path.string() + " was written by a different config or build; use a new output directory");
+      }
+    };
+    std::vector<bool> done(static_cast<std::size_t>(chunks));
+    for (const auto chunk : std::views::iota(std::int64_t{0}, chunks))
+    {
+      const auto filename = std::format("part-{:05}.parquet", chunk);
+      const auto points_path = directory / "points" / filename;
+      const auto windows_path = directory / "windows" / filename;
+      const bool complete =
+          std::filesystem::exists(points_path) && (cfg.analysis.window_length == 0 || std::filesystem::exists(windows_path));
+      done[static_cast<std::size_t>(chunk)] = complete;
+      if (complete)
+      {
+        check_metadata(points_path);
+        if (cfg.analysis.window_length > 0)
+          check_metadata(windows_path);
+      }
+    }
+    std::filesystem::create_directories(directory / "points");
+    if (cfg.analysis.window_length > 0)
+      std::filesystem::create_directories(directory / "windows");
+    if (!config_exists)
     {
       const auto temporary = directory / "config.toml.tmp";
       std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
@@ -91,10 +125,6 @@ namespace henon_data
         throw std::runtime_error("cannot write output config.toml");
       std::filesystem::rename(temporary, config_path);
     }
-    const auto metadata =
-        arrow::key_value_metadata({"config_toml", "git_hash", "compiler", "build_type", "regime_names", "status_names"},
-                                  {cfg.text, build.git_hash, build.compiler, build.build_type,
-                                   "0:escaped,1:regular,2:chaotic,3:pseudohyperbolic,4:hyperbolic", "0:success,1:escaped,2:fixed_point"});
     run_summary summary{chunks, 0, 0, {}};
     const auto begin = std::chrono::steady_clock::now();
     double computed_seconds = 0.;
@@ -104,22 +134,9 @@ namespace henon_data
       const auto points_path = directory / "points" / filename;
       const auto windows_path = directory / "windows" / filename;
       const auto chunk_begin = std::chrono::steady_clock::now();
-      const bool skipped =
-          std::filesystem::exists(points_path) && (cfg.analysis.window_length == 0 || std::filesystem::exists(windows_path));
+      const bool skipped = done[static_cast<std::size_t>(chunk)];
       if (skipped)
-      {
-        const auto source = output_detail::unwrap(arrow::io::ReadableFile::Open(points_path.string()));
-        const auto footer = parquet::ReadMetaData(source);
-        const auto stored = footer->key_value_metadata();
-        for (const auto key : {"config_toml", "git_hash", "compiler", "build_type"})
-        {
-          const auto expected = output_detail::unwrap(metadata->Get(key));
-          const auto actual = stored ? stored->Get(key) : arrow::Result<std::string>(arrow::Status::KeyError(key));
-          if (!actual.ok() || *actual != expected)
-            throw std::runtime_error(points_path.string() + " was written by a different config or build; use a new output directory");
-        }
         ++summary.chunks_skipped;
-      }
       else
       {
         const auto tasks = static_cast<std::int64_t>(std::ranges::size(pixel_chunk)) * cfg.attempts;
