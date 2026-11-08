@@ -1,6 +1,7 @@
 #include "generator.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_exception.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include <arrow/api.h>
@@ -17,6 +18,16 @@
 namespace
 {
   using namespace henon_data;
+
+  struct temporary_directory
+  {
+    std::filesystem::path path;
+    ~temporary_directory()
+    {
+      std::error_code error;
+      std::filesystem::remove_all(path, error);
+    }
+  };
 
   template <class T>
   T unwrap(arrow::Result<T> result)
@@ -130,15 +141,6 @@ TEST_CASE("Generator example configurations load", "[generator]")
 
 TEST_CASE("Generator writes deterministic resumable Parquet chunks", "[generator]")
 {
-  struct temporary_directory
-  {
-    std::filesystem::path path;
-    ~temporary_directory()
-    {
-      std::error_code error;
-      std::filesystem::remove_all(path, error);
-    }
-  };
   const auto root = std::filesystem::temp_directory_path() /
                     ("henon-generator-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
   REQUIRE(std::filesystem::create_directory(root));
@@ -223,4 +225,36 @@ TEST_CASE("Generator writes deterministic resumable Parquet chunks", "[generator
     const auto other = read_table(root / "second/points" / filename);
     REQUIRE(points[chunk]->Equals(*other, false, arrow::EqualOptions::Defaults().nans_equal(true)));
   }
+}
+
+TEST_CASE("Generator recomputes a chunk whose windows file is missing", "[generator]")
+{
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("henon-resume-windows-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  REQUIRE(std::filesystem::create_directory(root));
+  const temporary_directory cleanup{root};
+  const auto cfg = parse_config(small_config(root));
+  const build_info build{"a", "test-compiler", "Release"};
+  std::ostringstream progress;
+  REQUIRE(run(cfg, build, progress).chunks_computed == 2);
+  const auto windows = root / "windows/part-00000.parquet";
+  REQUIRE(std::filesystem::remove(windows));
+  const auto resumed = run(cfg, build, progress);
+  REQUIRE(resumed.chunks_computed == 1);
+  REQUIRE(resumed.chunks_skipped == 1);
+  REQUIRE(std::filesystem::exists(windows));
+}
+
+TEST_CASE("Generator refuses to resume chunks written by a different build", "[generator]")
+{
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("henon-resume-build-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  REQUIRE(std::filesystem::create_directory(root));
+  const temporary_directory cleanup{root};
+  const auto cfg = parse_config(small_config(root));
+  std::ostringstream progress;
+  REQUIRE(run(cfg, {"a", "test-compiler", "Release"}, progress).chunks_computed == 2);
+  const auto message =
+      (root / "points/part-00000.parquet").string() + " was written by a different config or build; use a new output directory";
+  REQUIRE_THROWS_MATCHES(run(cfg, {"b", "test-compiler", "Release"}, progress), std::runtime_error, Catch::Matchers::Message(message));
 }

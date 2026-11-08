@@ -107,6 +107,10 @@ TEST_CASE("Configuration rejects invalid keys types and values", "[config]")
       {"chunk_pixels = 100", "chunk_pixels = 0", "output.chunk_pixels"},
       {"n_relax = 15000", "n_relax = 9999", "n_relax must be >= 10000"},
       {"confirm_steps = 3000000", "confirm_steps = 50000", "labels.confirm_steps"},
+      {"n = 20", "n = 2147483649", "supported integer sizes"},
+      {"n = 17", "n = 2147483649", "supported integer sizes"},
+      {"attempts = 2", "attempts = 2147483649", "supported integer sizes"},
+      {"histogram_bins = 64", "histogram_bins = 2147483648", "supported integer sizes"},
   };
   for (const auto &c : cases)
   {

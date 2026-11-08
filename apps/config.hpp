@@ -191,6 +191,12 @@ namespace henon_data
     c.chunk_pixels = value<std::int64_t>(output, "chunk_pixels", "output");
     if (c.chunk_pixels < 1)
       throw std::runtime_error("output.chunk_pixels must be >= 1");
+    constexpr auto int32_max = std::numeric_limits<std::int32_t>::max();
+    constexpr auto int64_max = std::numeric_limits<std::int64_t>::max();
+    if (c.x.n - 1 > int32_max || c.y.n - 1 > int32_max || c.attempts - 1 > int32_max ||
+        c.analysis.histogram_bins > static_cast<std::size_t>(int32_max) || c.analysis.window_length > int32_max ||
+        c.x.n > int64_max / c.y.n || c.x.n * c.y.n > int64_max / c.attempts)
+      throw std::runtime_error("grid or output dimensions exceed supported integer sizes");
     c.text = std::string(text);
     return c;
   }

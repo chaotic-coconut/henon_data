@@ -1,5 +1,7 @@
 #pragma once
 
+#include <parquet/file_reader.h>
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -10,7 +12,6 @@
 #include <format>
 #include <fstream>
 #include <iterator>
-#include <limits>
 #include <ostream>
 #include <print>
 #include <ranges>
@@ -61,12 +62,6 @@ namespace henon_data
 
   inline run_summary run(const config &cfg, const build_info &build, std::ostream &progress)
   {
-    constexpr auto int32_max = std::numeric_limits<std::int32_t>::max();
-    constexpr auto int64_max = std::numeric_limits<std::int64_t>::max();
-    if (cfg.x.n - 1 > int32_max || cfg.y.n - 1 > int32_max || cfg.attempts - 1 > int32_max ||
-        cfg.analysis.histogram_bins > static_cast<std::size_t>(int32_max) || cfg.analysis.window_length > int32_max ||
-        cfg.x.n > int64_max / cfg.y.n || cfg.x.n * cfg.y.n > int64_max / cfg.attempts)
-      throw std::runtime_error("grid or output dimensions exceed supported integer sizes");
     const auto pixels = cfg.x.n * cfg.y.n;
     const auto chunks = chunk_count(cfg);
     const auto pixel_chunks = std::views::iota(std::int64_t{0}, pixels) | std::views::chunk(cfg.chunk_pixels);
@@ -86,12 +81,15 @@ namespace henon_data
       if (existing != cfg.text)
         throw std::runtime_error("output directory belongs to a different config");
     }
+    else
     {
-      std::ofstream output(config_path, std::ios::binary | std::ios::trunc);
+      const auto temporary = directory / "config.toml.tmp";
+      std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
       output.write(cfg.text.data(), static_cast<std::streamsize>(cfg.text.size()));
       output.close();
       if (!output)
         throw std::runtime_error("cannot write output config.toml");
+      std::filesystem::rename(temporary, config_path);
     }
     const auto metadata =
         arrow::key_value_metadata({"config_toml", "git_hash", "compiler", "build_type", "regime_names", "status_names"},
@@ -104,10 +102,24 @@ namespace henon_data
     {
       const auto filename = std::format("part-{:05}.parquet", chunk);
       const auto points_path = directory / "points" / filename;
+      const auto windows_path = directory / "windows" / filename;
       const auto chunk_begin = std::chrono::steady_clock::now();
-      const bool skipped = std::filesystem::exists(points_path);
+      const bool skipped =
+          std::filesystem::exists(points_path) && (cfg.analysis.window_length == 0 || std::filesystem::exists(windows_path));
       if (skipped)
+      {
+        const auto source = output_detail::unwrap(arrow::io::ReadableFile::Open(points_path.string()));
+        const auto footer = parquet::ReadMetaData(source);
+        const auto stored = footer->key_value_metadata();
+        for (const auto key : {"config_toml", "git_hash", "compiler", "build_type"})
+        {
+          const auto expected = output_detail::unwrap(metadata->Get(key));
+          const auto actual = stored ? stored->Get(key) : arrow::Result<std::string>(arrow::Status::KeyError(key));
+          if (!actual.ok() || *actual != expected)
+            throw std::runtime_error(points_path.string() + " was written by a different config or build; use a new output directory");
+        }
         ++summary.chunks_skipped;
+      }
       else
       {
         const auto tasks = static_cast<std::int64_t>(std::ranges::size(pixel_chunk)) * cfg.attempts;
@@ -147,7 +159,7 @@ namespace henon_data
           if (error)
             std::rethrow_exception(error);
         if (cfg.analysis.window_length > 0)
-          output_detail::write_file(directory / "windows" / filename, *output_detail::windows_batch(cfg, rows, metadata), true);
+          output_detail::write_file(windows_path, *output_detail::windows_batch(cfg, rows, metadata), true);
         output_detail::write_file(points_path, *output_detail::points_batch(cfg, rows, metadata), false);
         for (const auto &row : rows)
           ++summary.regime_counts[std::to_underlying(row.labelled.label)];
