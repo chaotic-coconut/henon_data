@@ -96,24 +96,27 @@ namespace henon_data
           throw std::runtime_error(path.string() + " was written by a different config or build; use a new output directory");
       }
     };
+    std::vector<std::filesystem::path> existing_files;
+    for (const auto &folder : {directory / "points", directory / "windows"})
+    {
+      if (std::filesystem::exists(folder))
+        for (const auto &entry : std::filesystem::directory_iterator(folder))
+          if (entry.is_regular_file() && entry.path().extension() == ".parquet")
+            existing_files.push_back(entry.path());
+    }
+    if (!existing_files.empty() && (build.git_hash.ends_with("-dirty") || build.git_hash == "unknown"))
+      throw std::runtime_error(
+          std::format("build {} is not a clean commit and cannot resume; delete {} or commit and rebuild", build.git_hash, cfg.directory));
+    std::ranges::sort(existing_files);
+    for (const auto &path : existing_files)
+      check_metadata(path);
     std::vector<bool> done(static_cast<std::size_t>(chunks));
     for (const auto chunk : std::views::iota(std::int64_t{0}, chunks))
     {
       const auto filename = std::format("part-{:05}.parquet", chunk);
-      const auto points_path = directory / "points" / filename;
-      const auto windows_path = directory / "windows" / filename;
-      const bool complete =
-          std::filesystem::exists(points_path) && (cfg.analysis.window_length == 0 || std::filesystem::exists(windows_path));
-      done[static_cast<std::size_t>(chunk)] = complete;
-      if (complete)
-      {
-        if (build.git_hash.ends_with("-dirty") || build.git_hash == "unknown")
-          throw std::runtime_error(std::format("build {} is not a clean commit and cannot resume; delete {} or commit and rebuild",
-                                               build.git_hash, cfg.directory));
-        check_metadata(points_path);
-        if (cfg.analysis.window_length > 0)
-          check_metadata(windows_path);
-      }
+      done[static_cast<std::size_t>(chunk)] =
+          std::filesystem::exists(directory / "points" / filename) &&
+          (cfg.analysis.window_length == 0 || std::filesystem::exists(directory / "windows" / filename));
     }
     std::filesystem::create_directories(directory / "points");
     if (cfg.analysis.window_length > 0)
@@ -126,7 +129,7 @@ namespace henon_data
       output.close();
       if (!output)
         throw std::runtime_error("cannot write output config.toml");
-      std::filesystem::rename(temporary, config_path);
+      output_detail::publish_file(temporary, config_path);
     }
     run_summary summary{chunks, 0, 0, {}};
     const auto begin = std::chrono::steady_clock::now();

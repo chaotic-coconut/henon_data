@@ -170,6 +170,13 @@ namespace henon_data::output_detail
       throw std::system_error(close_error, std::generic_category(), "close " + path.string());
   }
 
+  inline void publish_file(const std::filesystem::path &temporary, const std::filesystem::path &path)
+  {
+    sync_to_disk(temporary);
+    std::filesystem::rename(temporary, path);
+    sync_to_disk(path.parent_path());
+  }
+
   inline void write_file(const std::filesystem::path &path, const arrow::RecordBatch &batch, bool windows)
   {
     const auto temporary = std::filesystem::path(path.string() + ".tmp");
@@ -186,8 +193,6 @@ namespace henon_data::output_detail
     check(writer->WriteRecordBatch(batch));
     check(writer->Close());
     check(sink->Close());
-    sync_to_disk(temporary);
-    std::filesystem::rename(temporary, path);
-    sync_to_disk(path.parent_path());
+    publish_file(temporary, path);
   }
 } // namespace henon_data::output_detail

@@ -309,3 +309,34 @@ TEST_CASE("Generator allows fresh dirty builds but refuses their resume", "[gene
   const auto message = "build abc-dirty is not a clean commit and cannot resume; delete " + cfg.directory + " or commit and rebuild";
   REQUIRE_THROWS_MATCHES(run(cfg, build, progress), std::runtime_error, Catch::Matchers::Message(message));
 }
+
+TEST_CASE("Generator refuses a changed chunk layout without the config file", "[generator]")
+{
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("henon-resume-layout-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  REQUIRE(std::filesystem::create_directory(root));
+  const temporary_directory cleanup{root};
+  auto text = small_config(root);
+  const auto pos = text.find("chunk_pixels = 3");
+  REQUIRE(pos != std::string::npos);
+  text.replace(pos, std::string_view("chunk_pixels = 3").size(), "chunk_pixels = 1");
+  const build_info build{"a", "test-compiler", "Release"};
+  std::ostringstream progress;
+  REQUIRE(run(parse_config(text), build, progress).chunks_computed == 4);
+  REQUIRE(std::filesystem::remove(root / "config.toml"));
+  const auto files = [&]
+  {
+    std::vector<std::filesystem::path> paths;
+    for (const auto &folder : {root / "points", root / "windows"})
+      for (const auto &entry : std::filesystem::directory_iterator(folder))
+        paths.push_back(entry.path());
+    std::ranges::sort(paths);
+    return paths;
+  };
+  const auto before = files();
+  text.replace(pos, std::string_view("chunk_pixels = 1").size(), "chunk_pixels = 4");
+  REQUIRE_THROWS_AS(run(parse_config(text), build, progress), std::runtime_error);
+  REQUIRE(files() == before);
+  REQUIRE_FALSE(std::filesystem::exists(root / "config.toml"));
+  REQUIRE_FALSE(std::filesystem::exists(root / "config.toml.tmp"));
+}
