@@ -1,0 +1,226 @@
+#include "generator.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+
+#include <arrow/api.h>
+#include <arrow/io/api.h>
+#include <parquet/arrow/reader.h>
+#include <parquet/file_reader.h>
+
+#include <chrono>
+#include <filesystem>
+#include <numeric>
+#include <sstream>
+#include <system_error>
+
+namespace
+{
+  using namespace henon_data;
+
+  template <class T>
+  T unwrap(arrow::Result<T> result)
+  {
+    REQUIRE(result.ok());
+    return std::move(result).ValueOrDie();
+  }
+
+  std::shared_ptr<arrow::Table> read_table(const std::filesystem::path &path)
+  {
+    auto input = unwrap(arrow::io::ReadableFile::Open(path.string()));
+    auto reader = unwrap(parquet::arrow::OpenFile(input, arrow::default_memory_pool()));
+    REQUIRE(reader->parquet_reader()->metadata()->num_row_groups() == 1);
+    auto table = unwrap(reader->ReadTable());
+    REQUIRE(table->ValidateFull().ok());
+    return unwrap(table->CombineChunks());
+  }
+
+  template <class Array>
+  std::shared_ptr<Array> column(const std::shared_ptr<arrow::Table> &table, const std::string &name)
+  {
+    const auto c = table->GetColumnByName(name);
+    REQUIRE(c);
+    REQUIRE(c->num_chunks() == 1);
+    const auto a = std::dynamic_pointer_cast<Array>(c->chunk(0));
+    REQUIRE(a);
+    return a;
+  }
+
+  std::string small_config(const std::filesystem::path &directory, int attempts = 2)
+  {
+    std::ostringstream text;
+    text << R"([map]
+family = "quadratic"
+B = 0.7
+[grid]
+x = { name = "M1", min = -0.03, max = -0.01, n = 2 }
+y = { name = "M2", min = 0.84, max = 0.86, n = 2 }
+attempts = )"
+         << attempts << R"(
+delta = 0.01
+[analysis]
+n_transient = 10000
+n_relax = 10000
+n_steps = 100000
+segment = 1000000
+angles = true
+histogram_bins = 10
+window_length = 64
+[labels]
+le_zero = 1e-3
+beta_min = 1e-4
+confirm_steps = 0
+[output]
+directory = ")"
+         << directory.generic_string() << R"("
+chunk_pixels = 3
+)";
+    return text.str();
+  }
+} // namespace
+
+TEST_CASE("Generator maps parameters by axis name in either order", "[generator]")
+{
+  config cfg{};
+  cfg.B = 0.7;
+  cfg.family = "quadratic";
+  cfg.x.name = "M1";
+  cfg.y.name = "M2";
+  auto m = map_at(cfg, -0.02, 0.85);
+  REQUIRE(m.M1 == -0.02);
+  REQUIRE(m.M2 == 0.85);
+  REQUIRE(m.B == 0.7);
+  std::swap(cfg.x.name, cfg.y.name);
+  m = map_at(cfg, 0.85, -0.02);
+  REQUIRE(m.M1 == -0.02);
+  REQUIRE(m.M2 == 0.85);
+  cfg.family = "cubic";
+  cfg.x.name = "A";
+  cfg.y.name = "C";
+  m = map_at(cfg, -0.9, 0.9);
+  REQUIRE(m.A == -0.9);
+  REQUIRE(m.M2 == 0.9);
+  REQUIRE(m.B == 0.7);
+  std::swap(cfg.x.name, cfg.y.name);
+  m = map_at(cfg, 0.9, -0.9);
+  REQUIRE(m.A == -0.9);
+  REQUIRE(m.M2 == 0.9);
+}
+
+TEST_CASE("Generator centers use the attracting quadratic fixed point and cubic origin", "[generator]")
+{
+  config cfg{};
+  cfg.family = "quadratic";
+  const auto s = center(cfg, quadratic(-0.02, 0.85));
+  for (double c : s)
+  {
+    // Reference fixed point rounded to seven decimal places; requested tolerance is 1e-6.
+    REQUIRE_THAT(c, Catch::Matchers::WithinAbs(0.5108495, 1e-6));
+  }
+  cfg.family = "cubic";
+  REQUIRE(center(cfg, cubic(-0.9, 0.9)) == vec3{});
+}
+
+TEST_CASE("Generator example configurations load", "[generator]")
+{
+  const auto root = std::filesystem::path(__FILE__).parent_path().parent_path();
+  REQUIRE(load_config(root / "configs/quad_test.toml").family == "quadratic");
+  REQUIRE(load_config(root / "configs/twins_test.toml").family == "cubic");
+}
+
+TEST_CASE("Generator writes deterministic resumable Parquet chunks", "[generator]")
+{
+  struct temporary_directory
+  {
+    std::filesystem::path path;
+    ~temporary_directory()
+    {
+      std::error_code error;
+      std::filesystem::remove_all(path, error);
+    }
+  };
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("henon-generator-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  REQUIRE(std::filesystem::create_directory(root));
+  const temporary_directory cleanup{root};
+  const auto cfg = parse_config(small_config(root / "first"));
+  const build_info build{"test-hash", "test-compiler", "Release"};
+  std::ostringstream progress;
+  const auto summary = run(cfg, build, progress);
+  REQUIRE(summary.chunks_total == 2);
+  REQUIRE(summary.chunks_computed == 2);
+  REQUIRE(summary.chunks_skipped == 0);
+  REQUIRE(std::accumulate(summary.regime_counts.begin(), summary.regime_counts.end(), std::int64_t{}) == 8);
+  REQUIRE_FALSE(progress.str().empty());
+  std::array<std::shared_ptr<arrow::Table>, 2> points;
+  std::int64_t total_rows = 0;
+  for (std::size_t chunk = 0; chunk < 2; ++chunk)
+  {
+    const auto filename = chunk == 0 ? "part-00000.parquet" : "part-00001.parquet";
+    auto p = read_table(root / "first/points" / filename);
+    auto w = read_table(root / "first/windows" / filename);
+    points[chunk] = p;
+    total_rows += p->num_rows();
+    for (const auto name :
+         {"i",   "j",   "attempt", "M1",        "M2",        "seed",    "x0",          "y0",          "z0",         "status",    "regime",
+          "le1", "le2", "le3",     "min_beta1", "min_beta2", "n_steps", "beta1_below", "beta2_below", "beta1_hist", "beta2_hist"})
+      REQUIRE(p->GetColumnByName(name));
+    for (const auto name : {"i", "j", "attempt", "regime", "x0", "y0", "z0", "series"})
+      REQUIRE(w->GetColumnByName(name));
+    for (const auto &table : {p, w})
+    {
+      const auto md = table->schema()->metadata();
+      REQUIRE(md);
+      REQUIRE(unwrap(md->Get("config_toml")) == cfg.text);
+      REQUIRE(unwrap(md->Get("git_hash")) == build.git_hash);
+      REQUIRE(unwrap(md->Get("compiler")) == build.compiler);
+      REQUIRE(unwrap(md->Get("build_type")) == build.build_type);
+      REQUIRE(unwrap(md->Get("regime_names")) == "0:escaped,1:regular,2:chaotic,3:pseudohyperbolic,4:hyperbolic");
+      REQUIRE(unwrap(md->Get("status_names")) == "0:success,1:escaped,2:fixed_point");
+    }
+    const auto statuses = column<arrow::UInt8Array>(p, "status");
+    const auto regimes = column<arrow::UInt8Array>(p, "regime");
+    const auto steps = column<arrow::Int64Array>(p, "n_steps");
+    const auto below = column<arrow::UInt64Array>(p, "beta1_below");
+    const auto hist = column<arrow::FixedSizeListArray>(p, "beta1_hist");
+    const auto counts = std::dynamic_pointer_cast<arrow::UInt64Array>(hist->values());
+    REQUIRE(counts);
+    REQUIRE(hist->value_length() == 10);
+    const auto series = column<arrow::FixedSizeListArray>(w, "series");
+    REQUIRE(series->value_length() == 64);
+    REQUIRE(series->value_type()->id() == arrow::Type::FLOAT);
+    std::int64_t successes = 0;
+    for (std::int64_t row = 0; row < p->num_rows(); ++row)
+    {
+      REQUIRE(regimes->Value(row) <= 4);
+      REQUIRE(steps->Value(row) == 100000);
+      if (statuses->Value(row) == static_cast<std::uint8_t>(status::success))
+      {
+        auto samples = below->Value(row);
+        for (std::int64_t k = 0; k < hist->value_length(); ++k)
+          samples += counts->Value(hist->value_offset(row) + k);
+        REQUIRE(samples == 100000);
+        REQUIRE(column<arrow::Int32Array>(w, "i")->Value(successes) == column<arrow::Int32Array>(p, "i")->Value(row));
+        REQUIRE(column<arrow::Int32Array>(w, "j")->Value(successes) == column<arrow::Int32Array>(p, "j")->Value(row));
+        REQUIRE(column<arrow::Int32Array>(w, "attempt")->Value(successes) == column<arrow::Int32Array>(p, "attempt")->Value(row));
+        ++successes;
+      }
+    }
+    REQUIRE(w->num_rows() == successes);
+  }
+  REQUIRE(total_rows == 8);
+  for (const auto &entry : std::filesystem::recursive_directory_iterator(root))
+    REQUIRE(entry.path().extension() != ".tmp");
+  const auto resumed = run(cfg, build, progress);
+  REQUIRE(resumed.chunks_computed == 0);
+  REQUIRE(resumed.chunks_skipped == 2);
+  REQUIRE_THROWS_AS(run(parse_config(small_config(root / "first", 1)), build, progress), std::runtime_error);
+  const auto cfg2 = parse_config(small_config(root / "second"));
+  REQUIRE(run(cfg2, build, progress).chunks_computed == 2);
+  for (std::size_t chunk = 0; chunk < 2; ++chunk)
+  {
+    const auto filename = chunk == 0 ? "part-00000.parquet" : "part-00001.parquet";
+    const auto other = read_table(root / "second/points" / filename);
+    REQUIRE(points[chunk]->Equals(*other, false, arrow::EqualOptions::Defaults().nans_equal(true)));
+  }
+}

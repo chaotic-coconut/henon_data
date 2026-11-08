@@ -32,6 +32,7 @@ namespace henon_data
   {
     analysis result;
     regime label;
+    std::int64_t n_steps;
   };
 
   // In order: escaped status -> escaped; fixed_point status -> regular; LE1 < le_zero -> regular.
@@ -67,6 +68,6 @@ namespace henon_data
       result = analyze(m, s, opt);
       label = classify(result, lab);
     }
-    return {std::move(result), label};
+    return {std::move(result), label, opt.n_steps};
   }
 } // namespace henon_data

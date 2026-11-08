@@ -1,0 +1,23 @@
+[map]
+family = "cubic"
+B = 0.7
+[grid]
+x = { name = "A", min = -1.0, max = -0.8, n = 20 }
+y = { name = "C", min = 0.8, max = 1.0, n = 20 }
+attempts = 2
+delta = 0.01
+[analysis]
+n_transient = 10000
+n_relax = 10000
+n_steps = 100000
+segment = 1000000
+angles = true
+histogram_bins = 0
+window_length = 4096
+[labels]
+le_zero = 1e-3
+beta_min = 1e-4
+confirm_steps = 1000000
+[output]
+directory = "data/twins_test"
+chunk_pixels = 100

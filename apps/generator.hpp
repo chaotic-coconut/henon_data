@@ -1,0 +1,168 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <exception>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <ostream>
+#include <print>
+#include <ranges>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "config.hpp"
+#include "henon_data/seed.hpp"
+#include "output.hpp"
+
+namespace henon_data
+{
+  inline henon_map map_at(const config &cfg, double x, double y)
+  {
+    if (cfg.family == "quadratic")
+      return cfg.x.name == "M1" ? quadratic(x, y, cfg.B) : quadratic(y, x, cfg.B);
+    return cfg.x.name == "A" ? cubic(x, y, cfg.B) : cubic(y, x, cfg.B);
+  }
+
+  inline vec3 center(const config &cfg, const henon_map &m)
+  {
+    if (cfg.family == "cubic")
+      return {};
+    const double kappa = m.B + m.M2 - 1.;
+    const double discriminant = kappa * kappa + 4. * m.M1;
+    const double zp = discriminant >= 0. ? (kappa + std::sqrt(discriminant)) / 2. : kappa / 2.;
+    return {zp, zp, zp};
+  }
+
+  struct build_info
+  {
+    std::string git_hash, compiler, build_type;
+  };
+
+  struct run_summary
+  {
+    std::int64_t chunks_total, chunks_computed, chunks_skipped;
+    std::array<std::int64_t, 5> regime_counts;
+  };
+
+  inline std::int64_t chunk_count(const config &cfg)
+  {
+    const auto chunks = std::views::iota(std::int64_t{0}, cfg.x.n * cfg.y.n) | std::views::chunk(cfg.chunk_pixels);
+    return static_cast<std::int64_t>(std::ranges::size(chunks));
+  }
+
+  inline run_summary run(const config &cfg, const build_info &build, std::ostream &progress)
+  {
+    constexpr auto int32_max = std::numeric_limits<std::int32_t>::max();
+    constexpr auto int64_max = std::numeric_limits<std::int64_t>::max();
+    if (cfg.x.n - 1 > int32_max || cfg.y.n - 1 > int32_max || cfg.attempts - 1 > int32_max ||
+        cfg.analysis.histogram_bins > static_cast<std::size_t>(int32_max) || cfg.analysis.window_length > int32_max ||
+        cfg.x.n > int64_max / cfg.y.n || cfg.x.n * cfg.y.n > int64_max / cfg.attempts)
+      throw std::runtime_error("grid or output dimensions exceed supported integer sizes");
+    const auto pixels = cfg.x.n * cfg.y.n;
+    const auto chunks = chunk_count(cfg);
+    const auto pixel_chunks = std::views::iota(std::int64_t{0}, pixels) | std::views::chunk(cfg.chunk_pixels);
+    const std::filesystem::path directory(cfg.directory);
+    std::filesystem::create_directories(directory / "points");
+    if (cfg.analysis.window_length > 0)
+      std::filesystem::create_directories(directory / "windows");
+    const auto config_path = directory / "config.toml";
+    if (std::filesystem::exists(config_path))
+    {
+      std::ifstream input(config_path, std::ios::binary);
+      if (!input)
+        throw std::runtime_error("cannot read output config.toml");
+      const std::string existing{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+      if (input.bad())
+        throw std::runtime_error("cannot read output config.toml");
+      if (existing != cfg.text)
+        throw std::runtime_error("output directory belongs to a different config");
+    }
+    {
+      std::ofstream output(config_path, std::ios::binary | std::ios::trunc);
+      output.write(cfg.text.data(), static_cast<std::streamsize>(cfg.text.size()));
+      output.close();
+      if (!output)
+        throw std::runtime_error("cannot write output config.toml");
+    }
+    const auto metadata =
+        arrow::key_value_metadata({"config_toml", "git_hash", "compiler", "build_type", "regime_names", "status_names"},
+                                  {cfg.text, build.git_hash, build.compiler, build.build_type,
+                                   "0:escaped,1:regular,2:chaotic,3:pseudohyperbolic,4:hyperbolic", "0:success,1:escaped,2:fixed_point"});
+    run_summary summary{chunks, 0, 0, {}};
+    const auto begin = std::chrono::steady_clock::now();
+    double computed_seconds = 0.;
+    for (const auto [chunk, pixel_chunk] : pixel_chunks | std::views::enumerate)
+    {
+      const auto filename = std::format("part-{:05}.parquet", chunk);
+      const auto points_path = directory / "points" / filename;
+      const auto chunk_begin = std::chrono::steady_clock::now();
+      const bool skipped = std::filesystem::exists(points_path);
+      if (skipped)
+        ++summary.chunks_skipped;
+      else
+      {
+        const auto tasks = static_cast<std::int64_t>(std::ranges::size(pixel_chunk)) * cfg.attempts;
+        std::vector<output_detail::task_result> rows(static_cast<std::size_t>(tasks));
+        std::vector<std::exception_ptr> errors(static_cast<std::size_t>(tasks));
+#pragma omp parallel for schedule(dynamic, 1)
+        for (std::int64_t t = 0; t < tasks; ++t)
+        {
+          const auto index = static_cast<std::size_t>(t);
+          try
+          {
+            const auto p = pixel_chunk.front() + t / cfg.attempts;
+            const auto i = p % cfg.x.n;
+            const auto j = p / cfg.x.n;
+            const auto attempt = t % cfg.attempts;
+            const double x = axis_value(cfg.x, i);
+            const double y = axis_value(cfg.y, j);
+            const auto m = map_at(cfg, x, y);
+            const auto seed = seed_for(cfg.family == "quadratic" ? 0 : 1, static_cast<std::uint64_t>(i), static_cast<std::uint64_t>(j),
+                                       static_cast<std::uint64_t>(attempt));
+            const auto s0 = initial_condition(seed, center(cfg, m), cfg.delta);
+            rows[index] = {static_cast<std::int32_t>(i),
+                           static_cast<std::int32_t>(j),
+                           static_cast<std::int32_t>(attempt),
+                           x,
+                           y,
+                           seed,
+                           s0,
+                           label_orbit(m, s0, cfg.analysis, cfg.labels)};
+          }
+          catch (...)
+          {
+            errors[index] = std::current_exception();
+          }
+        }
+        for (const auto &error : errors)
+          if (error)
+            std::rethrow_exception(error);
+        if (cfg.analysis.window_length > 0)
+          output_detail::write_file(directory / "windows" / filename, *output_detail::windows_batch(cfg, rows, metadata), true);
+        output_detail::write_file(points_path, *output_detail::points_batch(cfg, rows, metadata), false);
+        for (const auto &row : rows)
+          ++summary.regime_counts[std::to_underlying(row.labelled.label)];
+        ++summary.chunks_computed;
+        computed_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - chunk_begin).count();
+      }
+      const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+      const double eta = summary.chunks_computed == 0
+                             ? 0.
+                             : computed_seconds / static_cast<double>(summary.chunks_computed) * static_cast<double>(chunks - chunk - 1);
+      std::println(progress,
+                   "chunk {}/{} {} elapsed {:.1f}s ETA {:.1f}s regimes escaped={} regular={} chaotic={} pseudohyperbolic={} hyperbolic={}",
+                   chunk + 1, chunks, skipped ? "skipped" : "computed", elapsed, eta, summary.regime_counts[0], summary.regime_counts[1],
+                   summary.regime_counts[2], summary.regime_counts[3], summary.regime_counts[4]);
+    }
+    return summary;
+  }
+} // namespace henon_data
