@@ -21,7 +21,7 @@ namespace henon_data
     std::int64_t n_transient = 10'000; // point only
     std::int64_t n_relax = 10'000;     // vector relaxation, also the backward overlap per segment
     std::int64_t n_steps = 1'000'000;  // measurement length
-    std::int64_t segment = 1'000'000;  // memory chunk of the backward pass; does not change results
+    std::int64_t segment = 1'000'000;  // memory chunk of the backward pass; does not change results when n_relax passes validate()
     // With angles on, the forward pass runs n_relax steps beyond the measurement for the backward overlap.
     // The orbit must also survive them; an escape there discards the run.
     bool angles = true;             // backward pass: min_beta1, min_beta2
@@ -33,9 +33,11 @@ namespace henon_data
   {
     if (opt.n_transient < 0)
       return "n_transient must be >= 0";
-    // Backward vectors restart in every segment and need at least 1000 overlap steps to converge.
-    if (opt.n_relax < 1000)
-      return "n_relax must be >= 1000";
+    // The backward vector for beta1 converges with the gap LE1 - LE2 (about 0.011 for the references).
+    // With n_relax = 1000, changing segment from 100000 to 1000 changed min_beta1 by 3.7e-4 relative;
+    // from n_relax = 3000 on, the results are identical.
+    if (opt.n_relax < 10000)
+      return "n_relax must be >= 10000";
     if (opt.n_steps <= 0)
       return "n_steps must be > 0";
     if (opt.segment <= 0)
@@ -168,7 +170,7 @@ namespace henon_data
       };
       std::vector<jac> jacobians;
       std::vector<vec3> unstable, normals;
-      const auto capacity = static_cast<std::size_t>(opt.segment + opt.n_relax);
+      const auto capacity = static_cast<std::size_t>(std::min(opt.segment, opt.n_steps) + opt.n_relax);
       jacobians.reserve(capacity);
       unstable.reserve(capacity);
       normals.reserve(capacity);
@@ -183,13 +185,17 @@ namespace henon_data
         for (std::int64_t i = 0; i < length + opt.n_relax; ++i)
         {
           jacobians.push_back(m.jacobian(s));
-          unstable.push_back(e_u);
-          normals.push_back(n_cu);
-          const auto norms = forward(jacobians.back());
+          if (i < length)
+          {
+            unstable.push_back(e_u);
+            normals.push_back(n_cu);
+            const auto norms = forward(jacobians.back());
+            measure(norms, g + i);
+          }
+          else
+            s = m.step(s);
           if (!(std::abs(s[2]) < escape_limit))
             return failed(status::escaped);
-          if (i < length)
-            measure(norms, g + i);
           if (i + 1 == length)
           {
             saved_s = s;

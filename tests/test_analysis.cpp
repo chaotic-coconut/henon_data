@@ -241,7 +241,7 @@ TEST_CASE("Analysis options validation names invalid fields", "[analysis]")
   }
   SECTION("insufficient relaxation")
   {
-    opt.n_relax = 999;
+    opt.n_relax = 9999;
     field = "n_relax";
   }
   SECTION("zero measurement length")
@@ -321,4 +321,95 @@ TEST_CASE("Cubic Fig 9 reference has tangencies and classifies as chaotic", "[an
     REQUIRE(*a.min_beta2 < 1e-4);
     REQUIRE(classify(a, {}) == regime::chaotic);
   }
+}
+
+TEST_CASE("Analysis samples angles at the first measured point", "[analysis]")
+{
+  const auto &m = maps[0];
+  auto s = start(0, 0, m);
+  analysis_options opt;
+  opt.n_steps = opt.segment = 1;
+  REQUIRE(transient(m, s, opt.n_transient) == status::success);
+  vec3 e_u{1. / 3., 2. / 3., 2. / 3.};
+  vec3 n_cu{2. / 3., 1. / 3., -2. / 3.};
+  const auto normalize = [](vec3 v)
+  {
+    const double norm = std::sqrt(dot(v, v));
+    for (auto &c : v)
+      c /= norm;
+    return v;
+  };
+  for (std::int64_t i = 0; i < opt.n_relax; ++i)
+  {
+    const auto j = m.jacobian(s);
+    e_u = normalize(m.apply_J(j, e_u));
+    n_cu = normalize(m.apply_JinvT(j, n_cu));
+    s = m.step(s);
+  }
+  std::vector<jac> jacobians;
+  for (std::int64_t i = 0; i <= opt.n_relax; ++i)
+  {
+    jacobians.push_back(m.jacobian(s));
+    s = m.step(s);
+  }
+  vec3 e_ss{-2. / 3., 2. / 3., -1. / 3.};
+  vec3 n_cs{1. / 3., 2. / 3., 2. / 3.};
+  for (auto it = jacobians.rbegin(); it != jacobians.rend(); ++it)
+  {
+    e_ss = normalize(m.apply_Jinv(*it, e_ss));
+    n_cs = normalize(m.apply_JT(*it, n_cs));
+  }
+  const double beta1 = std::asin(std::abs(dot(e_u, n_cs)));
+  const double beta2 = std::asin(std::abs(dot(n_cu, e_ss)));
+  const auto a = analyze(m, start(0, 0, m), opt);
+  require_success(a);
+  INFO(std::setprecision(17) << "beta1=" << *a.min_beta1 << ", expected=" << beta1 << ", beta2=" << *a.min_beta2 << ", expected=" << beta2);
+  // The plain-loop reference uses the same p_0; requested sampling-index tolerance is 1e-12.
+  REQUIRE(std::abs(*a.min_beta1 - beta1) < 1e-12);
+  REQUIRE(std::abs(*a.min_beta2 - beta2) < 1e-12);
+}
+
+TEST_CASE("Confirmation rejects a provisional pseudohyperbolic Fig 9 orbit", "[analysis][slow]")
+{
+  const auto m = cubic(-0.92, 0.9);
+  const auto s = initial_condition(seed_for(1, 0, 0, 25), {0., 0., 0.}, 0.01);
+  const analysis_options opt;
+  const label_options lab;
+  const auto short_run = analyze(m, s, opt);
+  require_success(short_run);
+  INFO(std::setprecision(17) << "short beta2=" << *short_run.min_beta2);
+  REQUIRE(classify(short_run, lab) == regime::pseudohyperbolic);
+  const auto confirmed = label_orbit(m, s, opt, lab);
+  require_success(confirmed.result);
+  INFO(std::setprecision(17) << "confirmed beta2=" << *confirmed.result.min_beta2);
+  REQUIRE(confirmed.label == regime::chaotic);
+}
+
+TEST_CASE("Confirmation preserves both reference pseudohyperbolic labels", "[analysis][slow]")
+{
+  for (std::uint64_t system = 0; system < maps.size(); ++system)
+  {
+    CAPTURE(system);
+    const auto confirmed = label_orbit(maps[system], start(system, 0, maps[system]), analysis_options{}, label_options{});
+    require_success(confirmed.result);
+    INFO(std::setprecision(17) << "confirmed beta2=" << *confirmed.result.min_beta2);
+    REQUIRE(confirmed.label == regime::pseudohyperbolic);
+  }
+}
+
+TEST_CASE("Disabling confirmation preserves the initial analysis exactly", "[analysis]")
+{
+  const auto &m = maps[0];
+  const auto s = start(0, 0, m);
+  const auto opt = options(100000);
+  label_options lab;
+  lab.confirm_steps = 0;
+  const auto a = analyze(m, s, opt);
+  const auto labelled = label_orbit(m, s, opt, lab);
+  require_success(a);
+  require_success(labelled.result);
+  REQUIRE(labelled.label == classify(a, lab));
+  REQUIRE(labelled.result.lyapunov_exponents == a.lyapunov_exponents);
+  REQUIRE(labelled.result.min_beta1 == a.min_beta1);
+  REQUIRE(labelled.result.min_beta2 == a.min_beta2);
 }
