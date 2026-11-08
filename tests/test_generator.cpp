@@ -178,7 +178,7 @@ TEST_CASE("Generator writes deterministic resumable Parquet chunks", "[generator
       REQUIRE(unwrap(md->Get("compiler")) == build.compiler);
       REQUIRE(unwrap(md->Get("build_type")) == build.build_type);
       REQUIRE(unwrap(md->Get("regime_names")) == "0:escaped,1:regular,2:chaotic,3:pseudohyperbolic,4:hyperbolic");
-      REQUIRE(unwrap(md->Get("status_names")) == "0:success,1:escaped,2:fixed_point");
+      REQUIRE(unwrap(md->Get("status_names")) == "0:success,1:escaped");
     }
     const auto statuses = column<arrow::UInt8Array>(p, "status");
     const auto regimes = column<arrow::UInt8Array>(p, "regime");

@@ -35,7 +35,7 @@ namespace henon_data
     std::int64_t n_steps;
   };
 
-  // In order: escaped status -> escaped; fixed_point status -> regular; LE1 < le_zero -> regular.
+  // In order: escaped status -> escaped; LE1 < le_zero -> regular.
   // Missing either angle -> chaotic.
   // Hyperbolic if (LE2 < -le_zero and beta1 > beta_min) or (LE2 > le_zero and beta2 > beta_min).
   // Otherwise pseudohyperbolic if LE1 + LE2 > 0 and beta2 > beta_min; otherwise chaotic.
@@ -45,8 +45,6 @@ namespace henon_data
   {
     if (a.st == status::escaped)
       return regime::escaped;
-    if (a.st == status::fixed_point)
-      return regime::regular;
     const auto &le = a.lyapunov_exponents;
     if (le[0] < opt.le_zero)
       return regime::regular;

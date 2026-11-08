@@ -3,6 +3,7 @@
 #include <henon_data/regime.hpp>
 #include <henon_data/seed.hpp>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -205,7 +206,7 @@ TEST_CASE("Escaped analysis returns NaNs and no partial results", "[analysis]")
   REQUIRE(classify(a, {}) == regime::escaped);
 }
 
-TEST_CASE("Analysis detects convergence to stable fixed points", "[analysis]")
+TEST_CASE("Stable fixed points are labelled regular", "[analysis]")
 {
   const std::array stable{quadratic(-0.31, -0.875), cubic(0.8, -0.875)};
   for (std::uint64_t system = 0; system < stable.size(); ++system)
@@ -214,9 +215,26 @@ TEST_CASE("Analysis detects convergence to stable fixed points", "[analysis]")
     const vec3 center = system == 0 ? vec3{-0.4, -0.4, -0.4} : vec3{};
     const auto s = initial_condition(seed_for(system, 0, 0, 0), center, 0.01);
     const auto a = analyze(stable[system], s, options());
-    REQUIRE(a.st == status::fixed_point);
+    REQUIRE(a.st == status::success);
     REQUIRE(classify(a, {}) == regime::regular);
+    REQUIRE(a.lyapunov_exponents[0] < 0.);
   }
+}
+
+TEST_CASE("Analysis reproduces the stable quadratic fixed point exponent and window", "[analysis]")
+{
+  const auto m = quadratic(-0.06, 0.80);
+  const auto s = initial_condition(seed_for(0, 0, 0, 0), {0.3, 0.3, 0.3}, 0.01);
+  auto opt = options(100000);
+  opt.window_length = 64;
+  const auto a = analyze(m, s, opt);
+  REQUIRE(a.st == status::success);
+  // Known-answer exponent log(0.9696192...) = -0.0308518663; requested margin is 1e-8.
+  REQUIRE(a.lyapunov_exponents[0] == Catch::Approx(-0.0308518663).margin(1e-8));
+  REQUIRE(a.window.size() == 64);
+  for (const auto sample : a.window)
+    REQUIRE(sample == 0.3f);
+  REQUIRE(classify(a, {}) == regime::regular);
 }
 
 TEST_CASE("Analysis starting near a saddle is not mistaken for a fixed point", "[analysis]")

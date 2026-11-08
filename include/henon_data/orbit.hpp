@@ -11,8 +11,7 @@ namespace henon_data
   enum class status : std::uint8_t
   {
     success = 0,
-    escaped = 1,
-    fixed_point = 2
+    escaped = 1
   };
 
   // Modelling assumption for the parameter windows of this project: both map families

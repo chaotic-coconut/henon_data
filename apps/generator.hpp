@@ -82,7 +82,7 @@ namespace henon_data
     const auto metadata =
         arrow::key_value_metadata({"config_toml", "git_hash", "compiler", "build_type", "regime_names", "status_names"},
                                   {cfg.text, build.git_hash, build.compiler, build.build_type,
-                                   "0:escaped,1:regular,2:chaotic,3:pseudohyperbolic,4:hyperbolic", "0:success,1:escaped,2:fixed_point"});
+                                   "0:escaped,1:regular,2:chaotic,3:pseudohyperbolic,4:hyperbolic", "0:success,1:escaped"});
     const auto check_metadata = [&](const std::filesystem::path &path)
     {
       const auto source = output_detail::unwrap(arrow::io::ReadableFile::Open(path.string()));

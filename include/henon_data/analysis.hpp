@@ -87,20 +87,11 @@ namespace henon_data
       result.lyapunov_exponents = {nan, nan, nan};
       return result;
     };
-    std::int64_t small_steps = 0;
     for (std::int64_t i = 0; i < opt.n_transient; ++i)
     {
       const auto next = m.step(s);
       if (!(std::abs(next[2]) < escape_limit))
         return failed(status::escaped);
-      double change = 0.;
-      for (int c = 0; c < 3; ++c)
-        change = std::max(change, std::abs(next[c] - s[c]));
-      // One small step is not enough: an orbit that starts near a saddle moves slowly at first.
-      // 1000 consecutive steps cover unstable multipliers down to about 1.01.
-      small_steps = change < 1e-12 ? small_steps + 1 : 0;
-      if (small_steps >= 1000)
-        return failed(status::fixed_point);
       s = next;
     }
 
