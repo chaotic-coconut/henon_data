@@ -24,15 +24,15 @@ attempts = 2
 delta = 0.01
 [analysis]
 n_transient = 20000
-n_relax = 10000
+n_relax = 15000
 n_steps = 100000
-segment = 1000000
+segment = 500000
 angles = true
-histogram_bins = 0
+histogram_bins = 64
 window_length = 4096
 [labels]
-le_zero = 1e-3
-beta_min = 1e-4
+le_zero = 2e-3
+beta_min = 5e-5
 confirm_steps = 3000000
 [output]
 directory = "data/quad_test"
@@ -65,14 +65,14 @@ TEST_CASE("Configuration parses every required field and preserves the input", "
   REQUIRE(c.attempts == 2);
   REQUIRE(c.delta == 0.01);
   REQUIRE(c.analysis.n_transient == 20000);
-  REQUIRE(c.analysis.n_relax == 10000);
+  REQUIRE(c.analysis.n_relax == 15000);
   REQUIRE(c.analysis.n_steps == 100000);
-  REQUIRE(c.analysis.segment == 1000000);
+  REQUIRE(c.analysis.segment == 500000);
   REQUIRE(c.analysis.angles);
-  REQUIRE(c.analysis.histogram_bins == 0);
+  REQUIRE(c.analysis.histogram_bins == 64);
   REQUIRE(c.analysis.window_length == 4096);
-  REQUIRE(c.labels.le_zero == 1e-3);
-  REQUIRE(c.labels.beta_min == 1e-4);
+  REQUIRE(c.labels.le_zero == 2e-3);
+  REQUIRE(c.labels.beta_min == 5e-5);
   REQUIRE(c.labels.confirm_steps == 3000000);
   REQUIRE(c.directory == "data/quad_test");
   REQUIRE(c.chunk_pixels == 100);
@@ -95,6 +95,7 @@ TEST_CASE("Configuration rejects invalid keys types and values", "[config]")
       {"attempts = 2\n", "", "grid.attempts"},
       {"[analysis]", "[analysis]\nn_step = 100000", "analysis.n_step"},
       {"n_steps = 100000", "n_steps = 1e5", "analysis.n_steps"},
+      {"angles = true", "angles = 1", "analysis.angles"},
       {"family = \"quadratic\"", "family = \"lorenz\"", "map.family"},
       {"name = \"M1\"", "name = \"A\"", "grid.x.name"},
       {"name = \"M2\"", "name = \"M1\"", "grid.y.name"},
@@ -104,7 +105,7 @@ TEST_CASE("Configuration rejects invalid keys types and values", "[config]")
       {"delta = 0.01", "delta = 0", "grid.delta"},
       {"B = 0.7", "B = 0", "map.B"},
       {"chunk_pixels = 100", "chunk_pixels = 0", "output.chunk_pixels"},
-      {"n_relax = 10000", "n_relax = 9999", "n_relax must be >= 10000"},
+      {"n_relax = 15000", "n_relax = 9999", "n_relax must be >= 10000"},
       {"confirm_steps = 3000000", "confirm_steps = 50000", "labels.confirm_steps"},
   };
   for (const auto &c : cases)
@@ -160,4 +161,45 @@ TEST_CASE("Axis interpolation preserves both endpoints exactly", "[config]")
     REQUIRE(axis_value(a, 0) == a.min);
     REQUIRE(axis_value(a, a.n - 1) == a.max);
   }
+}
+
+TEST_CASE("Configuration accepts angles disabled with histograms disabled", "[config]")
+{
+  auto text = changed("angles = true", "angles = false");
+  constexpr std::string_view bins = "histogram_bins = 64";
+  const auto pos = text.find(bins);
+  REQUIRE(pos != std::string::npos);
+  text.replace(pos, bins.size(), "histogram_bins = 0");
+  const auto c = parse_config(text);
+  REQUIRE(c.analysis.angles == false);
+  REQUIRE(c.analysis.histogram_bins == 0);
+}
+
+TEST_CASE("Cubic configuration accepts both axis name orders", "[config]")
+{
+  auto text = changed("family = \"quadratic\"", "family = \"cubic\"");
+  const auto replace = [&](std::string_view from, std::string_view to)
+  {
+    const auto pos = text.find(from);
+    REQUIRE(pos != std::string::npos);
+    text.replace(pos, from.size(), to);
+  };
+  replace("x = { name = \"M1\", min = -0.06, max = 0.02, n = 20 }", "x = { name = \"A\", min = -1.0, max = -0.8, n = 20 }");
+  replace("y = { name = \"M2\", min = 0.80, max = 0.90, n = 17 }", "y = { name = \"C\", min = 0.8, max = 1.0, n = 17 }");
+  const auto check = [](const config &c, std::string_view x_name, std::string_view y_name)
+  {
+    REQUIRE(c.family == "cubic");
+    REQUIRE(c.x.name == x_name);
+    REQUIRE(c.x.min == -1.0);
+    REQUIRE(c.x.max == -0.8);
+    REQUIRE(c.x.n == 20);
+    REQUIRE(c.y.name == y_name);
+    REQUIRE(c.y.min == 0.8);
+    REQUIRE(c.y.max == 1.0);
+    REQUIRE(c.y.n == 17);
+  };
+  check(parse_config(text), "A", "C");
+  replace("x = { name = \"A\"", "x = { name = \"C\"");
+  replace("y = { name = \"C\"", "y = { name = \"A\"");
+  check(parse_config(text), "C", "A");
 }
