@@ -1,0 +1,273 @@
+#include <henon_data/analysis.hpp>
+#include <henon_data/lyapunov.hpp>
+#include <henon_data/regime.hpp>
+#include <henon_data/seed.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <iomanip>
+#include <numeric>
+#include <vector>
+
+namespace
+{
+  using namespace henon_data;
+  constexpr std::array maps{quadratic(-0.02, 0.85), cubic(-0.9, 0.9)};
+
+  vec3 start(std::uint64_t system, std::uint64_t attempt, const henon_map &m)
+  {
+    vec3 center{};
+    if (system == 0)
+    {
+      const double kappa = m.B + m.M2 - 1.;
+      const double zp = (kappa + std::sqrt(kappa * kappa + 4. * m.M1)) / 2.;
+      center = {zp, zp, zp};
+    }
+    return initial_condition(seed_for(system, 0, 0, attempt), center, 0.01);
+  }
+
+  analysis_options options(std::int64_t n = 100000)
+  {
+    analysis_options opt;
+    opt.n_steps = n;
+    return opt;
+  }
+
+  void require_success(const analysis &a)
+  {
+    REQUIRE(a.st == status::success);
+    REQUIRE(a.min_beta1.has_value());
+    REQUIRE(a.min_beta2.has_value());
+    INFO(std::setprecision(17) << "beta1=" << *a.min_beta1 << ", beta2=" << *a.min_beta2);
+    REQUIRE(std::isfinite(*a.min_beta1));
+    REQUIRE(std::isfinite(*a.min_beta2));
+  }
+} // namespace
+
+TEST_CASE("Analysis single-vector exponents agree with QR", "[analysis]")
+{
+  for (std::uint64_t system = 0; system < maps.size(); ++system)
+  {
+    CAPTURE(system);
+    const auto &m = maps[system];
+    const auto initial = start(system, 0, m);
+    auto s = initial;
+    REQUIRE(transient(m, s, 10000) == status::success);
+    const auto q = lyapunov(m, s, 10000, 100000);
+    REQUIRE(q.st == status::success);
+    const auto a = analyze(m, initial, options());
+    require_success(a);
+    REQUIRE(a.lyapunov_exponents[0] == q.lyapunov_exponents[0]);
+    for (std::size_t i : {1U, 2U})
+    {
+      INFO(std::setprecision(17) << "component=" << i << ", analysis=" << a.lyapunov_exponents[i] << ", QR=" << q.lyapunov_exponents[i]);
+      // Measured LE3 difference at most 2.2e-16; requested LE2 and LE3 margin is 1e-12.
+      REQUIRE(std::abs(a.lyapunov_exponents[i] - q.lyapunov_exponents[i]) < 1e-12);
+    }
+  }
+}
+
+TEST_CASE("Reference analysis has a positive pseudohyperbolic angle bound", "[analysis]")
+{
+  for (std::uint64_t system = 0; system < maps.size(); ++system)
+  {
+    CAPTURE(system);
+    const auto a = analyze(maps[system], start(system, 0, maps[system]), options());
+    require_success(a);
+    CAPTURE(*a.min_beta2);
+    // Measured beta2: quadratic 0.0842 to 0.0861, twins 0.0752 to 0.0792; lower bound 0.05.
+    REQUIRE(*a.min_beta2 > 0.05);
+  }
+}
+
+TEST_CASE("Analysis is invariant under memory segmentation", "[analysis][slow]")
+{
+  const auto &m = maps[0];
+  const auto s = start(0, 1, m);
+  auto opt = options(1000000);
+  opt.window_length = 4096;
+  opt.segment = 1000000;
+  const auto whole = analyze(m, s, opt);
+  opt.segment = 1000;
+  const auto split = analyze(m, s, opt);
+  require_success(whole);
+  require_success(split);
+  for (std::size_t i = 0; i < 3; ++i)
+  {
+    CAPTURE(i, whole.lyapunov_exponents[i], split.lyapunov_exponents[i]);
+    // Measured identical to 17 digits across segments; requested margin is 1e-12.
+    REQUIRE(std::abs(whole.lyapunov_exponents[i] - split.lyapunov_exponents[i]) < 1e-12);
+  }
+  // Measured angle minima identical to 17 digits across segments; margin 1e-12.
+  REQUIRE(std::abs(*whole.min_beta1 - *split.min_beta1) < 1e-12);
+  REQUIRE(std::abs(*whole.min_beta2 - *split.min_beta2) < 1e-12);
+  REQUIRE(whole.window == split.window);
+}
+
+TEST_CASE("Analysis window agrees exactly with record", "[analysis]")
+{
+  const auto &m = maps[0];
+  const auto initial = start(0, 2, m);
+  auto opt = options();
+  opt.window_length = 4096;
+  const auto a = analyze(m, initial, opt);
+  require_success(a);
+  auto s = initial;
+  REQUIRE(transient(m, s, 20000) == status::success);
+  REQUIRE(a.window_start == s);
+  std::vector<float> out(4096);
+  REQUIRE(record(m, s, out) == status::success);
+  REQUIRE(a.window == out);
+}
+
+TEST_CASE("Analysis respects twins symmetry exactly", "[analysis]")
+{
+  const auto &m = maps[1];
+  const auto s = start(1, 5, m);
+  auto opt = options(200000);
+  opt.n_transient = 0;
+  const auto a = analyze(m, s, opt);
+  const auto b = analyze(m, {-s[0], -s[1], -s[2]}, opt);
+  require_success(a);
+  require_success(b);
+  REQUIRE(a.lyapunov_exponents == b.lyapunov_exponents);
+  REQUIRE(a.min_beta1 == b.min_beta1);
+  REQUIRE(a.min_beta2 == b.min_beta2);
+}
+
+TEST_CASE("Analysis histograms count every measurement and locate the minima", "[analysis]")
+{
+  const auto &m = maps[0];
+  auto opt = options();
+  opt.histogram_bins = 1000;
+  const auto a = analyze(m, start(0, 0, m), opt);
+  require_success(a);
+  REQUIRE(a.beta1_histogram.has_value());
+  REQUIRE(a.beta2_histogram.has_value());
+  const auto check = [](const log_histogram &h, double beta)
+  {
+    REQUIRE(h.counts.size() == 1000);
+    REQUIRE(std::accumulate(h.counts.begin(), h.counts.end(), h.below) == 100000);
+    const double x = std::sin(beta);
+    if (x < 1e-10)
+      REQUIRE(h.below > 0);
+    else
+    {
+      REQUIRE(h.below == 0);
+      const auto first = std::find_if(h.counts.begin(), h.counts.end(), [](auto count) { return count != 0; });
+      REQUIRE(first != h.counts.end());
+      const double width = (h.log10_hi - h.log10_lo) / static_cast<double>(h.counts.size());
+      const auto bin = std::min(static_cast<std::size_t>(std::floor((std::log10(x) - h.log10_lo) / width)), h.counts.size() - 1);
+      REQUIRE(static_cast<std::size_t>(first - h.counts.begin()) == bin);
+    }
+  };
+  check(*a.beta1_histogram, *a.min_beta1);
+  check(*a.beta2_histogram, *a.min_beta2);
+  opt.histogram_bins = 0;
+  const auto no_histograms = analyze(m, start(0, 0, m), opt);
+  REQUIRE_FALSE(no_histograms.beta1_histogram.has_value());
+  REQUIRE_FALSE(no_histograms.beta2_histogram.has_value());
+}
+
+TEST_CASE("Analysis without angles keeps the same exponents", "[analysis]")
+{
+  const auto &m = maps[0];
+  auto opt = options();
+  const auto s = start(0, 0, m);
+  const auto with_angles = analyze(m, s, opt);
+  require_success(with_angles);
+  opt.angles = false;
+  const auto without = analyze(m, s, opt);
+  REQUIRE(without.st == status::success);
+  REQUIRE_FALSE(without.min_beta1.has_value());
+  REQUIRE_FALSE(without.min_beta2.has_value());
+  REQUIRE(without.lyapunov_exponents == with_angles.lyapunov_exponents);
+  REQUIRE(classify(without, {}) == regime::chaotic);
+}
+
+TEST_CASE("Escaped analysis returns NaNs and no partial results", "[analysis]")
+{
+  auto opt = options();
+  opt.window_length = 4096;
+  opt.histogram_bins = 1000;
+  const auto a = analyze(maps[0], {5., 5., 5.}, opt);
+  REQUIRE(a.st == status::escaped);
+  for (const auto le : a.lyapunov_exponents)
+    REQUIRE(std::isnan(le));
+  REQUIRE_FALSE(a.min_beta1.has_value());
+  REQUIRE_FALSE(a.min_beta2.has_value());
+  REQUIRE_FALSE(a.beta1_histogram.has_value());
+  REQUIRE_FALSE(a.beta2_histogram.has_value());
+  REQUIRE(a.window.empty());
+  REQUIRE(classify(a, {}) == regime::escaped);
+}
+
+TEST_CASE("Analysis detects convergence to stable fixed points", "[analysis]")
+{
+  const std::array stable{quadratic(-0.31, -0.875), cubic(0.8, -0.875)};
+  for (std::uint64_t system = 0; system < stable.size(); ++system)
+  {
+    CAPTURE(system);
+    const vec3 center = system == 0 ? vec3{-0.4, -0.4, -0.4} : vec3{};
+    const auto s = initial_condition(seed_for(system, 0, 0, 0), center, 0.01);
+    const auto a = analyze(stable[system], s, options());
+    REQUIRE(a.st == status::fixed_point);
+    REQUIRE(classify(a, {}) == regime::regular);
+  }
+}
+
+TEST_CASE("Reference analyses classify as pseudohyperbolic", "[analysis]")
+{
+  for (std::uint64_t system = 0; system < maps.size(); ++system)
+  {
+    CAPTURE(system);
+    const auto a = analyze(maps[system], start(system, 0, maps[system]), options());
+    require_success(a);
+    REQUIRE(classify(a, {}) == regime::pseudohyperbolic);
+  }
+}
+
+TEST_CASE("Reference angles and regimes reproduce over eight attempts", "[analysis][slow]")
+{
+  for (std::uint64_t system = 0; system < maps.size(); ++system)
+    for (std::uint64_t attempt = 0; attempt < 8; ++attempt)
+    {
+      CAPTURE(system, attempt);
+      const auto a = analyze(maps[system], start(system, attempt, maps[system]), options(1000000));
+      require_success(a);
+      INFO(std::setprecision(17) << "beta1=" << *a.min_beta1 << ", beta2=" << *a.min_beta2);
+      if (system == 0)
+      {
+        // Measured quadratic beta2 is 0.08418 to 0.08487; requested bounds [0.082,0.087].
+        REQUIRE(*a.min_beta2 >= 0.082);
+        REQUIRE(*a.min_beta2 <= 0.087);
+      }
+      else
+      {
+        // Measured twins beta2 is 0.07400 to 0.07631; requested bounds [0.072,0.078].
+        REQUIRE(*a.min_beta2 >= 0.072);
+        REQUIRE(*a.min_beta2 <= 0.078);
+      }
+      // Measured beta1 at most 1.1e-4 (quadratic) and 3.9e-5 (twins); bound 1e-3.
+      REQUIRE(*a.min_beta1 < 1e-3);
+      REQUIRE(classify(a, {}) == regime::pseudohyperbolic);
+    }
+}
+
+TEST_CASE("Cubic Fig 9 reference has tangencies and classifies as chaotic", "[analysis][slow]")
+{
+  const auto m = cubic(-0.92, 0.9);
+  for (std::uint64_t attempt = 0; attempt < 8; ++attempt)
+  {
+    CAPTURE(attempt);
+    const auto a = analyze(m, start(1, attempt, m), options(1000000));
+    require_success(a);
+    INFO(std::setprecision(17) << "beta2=" << *a.min_beta2);
+    // Measured beta2 at most 6e-5 for Chaos 2022 Fig. 9; requested bound 1e-4.
+    REQUIRE(*a.min_beta2 < 1e-4);
+    REQUIRE(classify(a, {}) == regime::chaotic);
+  }
+}

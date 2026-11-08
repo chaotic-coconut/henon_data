@@ -21,7 +21,7 @@ if(BUILD_TESTING)
     find_package(OpenMP REQUIRED)
     find_package(Catch2 3 CONFIG REQUIRED)
 
-    add_executable(tests tests/test_smoke.cpp tests/test_henon.cpp tests/test_seed.cpp tests/test_orbit.cpp tests/test_lyapunov.cpp)
+    add_executable(tests tests/test_smoke.cpp tests/test_henon.cpp tests/test_seed.cpp tests/test_orbit.cpp tests/test_lyapunov.cpp tests/test_analysis.cpp)
     target_link_libraries(tests PRIVATE henon_data OpenMP::OpenMP_CXX Catch2::Catch2WithMain)
     target_compile_options(tests PRIVATE -Wall -Wextra -Wshadow)
 

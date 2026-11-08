@@ -49,9 +49,10 @@ namespace henon_data
 
       s = m.step(s);
       if (!(std::abs(s[2]) < escape_limit))
-        return {
-            status::escaped,
-            {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN()}};
+      {
+        constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+        return {status::escaped, {nan, nan, nan}};
+      }
     }
 
     for (int k = 0; k < 3; ++k)
