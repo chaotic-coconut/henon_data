@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstdint>
 #include <filesystem>
 #include <limits>
@@ -15,8 +16,12 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
+
+#include <fcntl.h>
+#include <unistd.h>
 
 #include "config.hpp"
 
@@ -149,6 +154,22 @@ namespace henon_data::output_detail
     return b.finish(metadata);
   }
 
+  inline void sync_to_disk(const std::filesystem::path &path)
+  {
+    const int fd = ::open(path.c_str(), O_RDONLY);
+    if (fd < 0)
+    {
+      const int error = errno;
+      throw std::system_error(error, std::generic_category(), "open " + path.string());
+    }
+    const int sync_error = ::fsync(fd) < 0 ? errno : 0;
+    const int close_error = ::close(fd) < 0 ? errno : 0;
+    if (sync_error != 0)
+      throw std::system_error(sync_error, std::generic_category(), "fsync " + path.string());
+    if (close_error != 0)
+      throw std::system_error(close_error, std::generic_category(), "close " + path.string());
+  }
+
   inline void write_file(const std::filesystem::path &path, const arrow::RecordBatch &batch, bool windows)
   {
     const auto temporary = std::filesystem::path(path.string() + ".tmp");
@@ -165,6 +186,8 @@ namespace henon_data::output_detail
     check(writer->WriteRecordBatch(batch));
     check(writer->Close());
     check(sink->Close());
+    sync_to_disk(temporary);
     std::filesystem::rename(temporary, path);
+    sync_to_disk(path.parent_path());
   }
 } // namespace henon_data::output_detail

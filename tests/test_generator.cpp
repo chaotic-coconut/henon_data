@@ -295,3 +295,17 @@ TEST_CASE("Generator validates later chunks before recomputing an incomplete chu
   REQUIRE(std::filesystem::exists(root / "config.toml") == had_config);
   REQUIRE_FALSE(std::filesystem::exists(root / "config.toml.tmp"));
 }
+
+TEST_CASE("Generator allows fresh dirty builds but refuses their resume", "[generator]")
+{
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("henon-resume-dirty-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  REQUIRE(std::filesystem::create_directory(root));
+  const temporary_directory cleanup{root};
+  const auto cfg = parse_config(small_config(root));
+  const build_info build{"abc-dirty", "test-compiler", "Release"};
+  std::ostringstream progress;
+  REQUIRE(run(cfg, build, progress).chunks_computed == 2);
+  const auto message = "build abc-dirty is not a clean commit and cannot resume; delete " + cfg.directory + " or commit and rebuild";
+  REQUIRE_THROWS_MATCHES(run(cfg, build, progress), std::runtime_error, Catch::Matchers::Message(message));
+}

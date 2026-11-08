@@ -107,6 +107,9 @@ namespace henon_data
       done[static_cast<std::size_t>(chunk)] = complete;
       if (complete)
       {
+        if (build.git_hash.ends_with("-dirty") || build.git_hash == "unknown")
+          throw std::runtime_error(std::format("build {} is not a clean commit and cannot resume; delete {} or commit and rebuild",
+                                               build.git_hash, cfg.directory));
         check_metadata(points_path);
         if (cfg.analysis.window_length > 0)
           check_metadata(windows_path);
