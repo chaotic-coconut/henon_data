@@ -23,6 +23,8 @@ namespace henon_data
     // The paper's criterion takes the minimum angle over 1e7 iterations. A minimum only decreases
     // with orbit length, so regular and chaotic labels from a shorter run are final, while
     // pseudohyperbolic and hyperbolic labels are provisional. 0 turns the confirmation off.
+    // Do not label from runs shorter than 1e5 steps: the statistical error of LE2 at 1e4 steps is about 1e-3,
+    // the size of le_zero (the Fig. 9 twins, attempt 1, get the label hyperbolic at 1e4 steps).
     std::int64_t confirm_steps = 10'000'000;
   };
 

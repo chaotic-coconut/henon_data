@@ -21,7 +21,11 @@ namespace henon_data
     std::int64_t n_transient = 10'000; // point only
     std::int64_t n_relax = 10'000;     // vector relaxation, also the backward overlap per segment
     std::int64_t n_steps = 1'000'000;  // measurement length
-    std::int64_t segment = 1'000'000;  // memory chunk of the backward pass; does not change results when n_relax passes validate()
+    // segment changes the angles only by the convergence error of the restarted backward vectors:
+    // about exp(-(LE1 - LE2) * n_relax) for beta1 and exp(-(LE2 - LE3) * n_relax) for beta2.
+    // beta2 is always converged for these maps (LE2 - LE3 is about 0.36). beta1 can differ in the last digits
+    // when LE1 - LE2 is small; it only decides the hyperbolic label, which needs LE2 < -le_zero.
+    std::int64_t segment = 1'000'000; // memory chunk of the backward pass
     // With angles on, the forward pass runs n_relax steps beyond the measurement for the backward overlap.
     // The orbit must also survive them; an escape there discards the run.
     bool angles = true;             // backward pass: min_beta1, min_beta2
@@ -170,8 +174,8 @@ namespace henon_data
       };
       std::vector<jac> jacobians;
       std::vector<vec3> unstable, normals;
-      const auto capacity = static_cast<std::size_t>(std::min(opt.segment, opt.n_steps) + opt.n_relax);
-      jacobians.reserve(capacity);
+      const auto capacity = static_cast<std::size_t>(std::min(opt.segment, opt.n_steps));
+      jacobians.reserve(capacity + static_cast<std::size_t>(opt.n_relax));
       unstable.reserve(capacity);
       normals.reserve(capacity);
       double minimum1 = 1., minimum2 = 1.;

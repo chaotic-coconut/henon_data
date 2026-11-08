@@ -413,3 +413,39 @@ TEST_CASE("Disabling confirmation preserves the initial analysis exactly", "[ana
   REQUIRE(labelled.result.min_beta1 == a.min_beta1);
   REQUIRE(labelled.result.min_beta2 == a.min_beta2);
 }
+
+TEST_CASE("Hyperbolic confirmation uses the custom horizon and can change the label", "[analysis]")
+{
+  const auto m = cubic(-0.92, 0.9);
+  const auto s = initial_condition(seed_for(1, 0, 0, 1), {0., 0., 0.}, 0.01);
+  auto opt = options(10000);
+  opt.histogram_bins = 1000;
+  label_options lab;
+  lab.confirm_steps = 100000;
+  const auto short_run = analyze(m, s, opt);
+  require_success(short_run);
+  INFO(std::setprecision(17) << "short LE2=" << short_run.lyapunov_exponents[1] << ", beta1=" << *short_run.min_beta1);
+  REQUIRE(classify(short_run, lab) == regime::hyperbolic);
+  const auto confirmed = label_orbit(m, s, opt, lab);
+  require_success(confirmed.result);
+  INFO(std::setprecision(17) << "confirmed LE2=" << confirmed.result.lyapunov_exponents[1] << ", beta1=" << *confirmed.result.min_beta1);
+  REQUIRE(confirmed.result.beta1_histogram.has_value());
+  const auto &h = *confirmed.result.beta1_histogram;
+  REQUIRE(std::accumulate(h.counts.begin(), h.counts.end(), h.below) == 100000);
+  REQUIRE(confirmed.label == regime::pseudohyperbolic);
+}
+
+TEST_CASE("Pseudohyperbolic confirmation uses the custom horizon", "[analysis]")
+{
+  const auto &m = maps[0];
+  const auto s = start(0, 0, m);
+  auto opt = options(100000);
+  opt.histogram_bins = 1000;
+  label_options lab;
+  lab.confirm_steps = 200000;
+  const auto confirmed = label_orbit(m, s, opt, lab);
+  require_success(confirmed.result);
+  REQUIRE(confirmed.result.beta1_histogram.has_value());
+  const auto &h = *confirmed.result.beta1_histogram;
+  REQUIRE(std::accumulate(h.counts.begin(), h.counts.end(), h.below) == 200000);
+}
