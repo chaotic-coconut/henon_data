@@ -148,13 +148,14 @@ namespace henon_data
         const auto tasks = static_cast<std::int64_t>(std::ranges::size(pixel_chunk)) * cfg.attempts;
         std::vector<output_detail::task_result> rows(static_cast<std::size_t>(tasks));
         std::vector<std::exception_ptr> errors(static_cast<std::size_t>(tasks));
+        const std::int64_t first_pixel = pixel_chunk.front();
 #pragma omp parallel for schedule(dynamic, 1)
         for (std::int64_t t = 0; t < tasks; ++t)
         {
           const auto index = static_cast<std::size_t>(t);
           try
           {
-            const auto p = pixel_chunk.front() + t / cfg.attempts;
+            const auto p = first_pixel + t / cfg.attempts;
             const auto i = p % cfg.x.n;
             const auto j = p / cfg.x.n;
             const auto attempt = t % cfg.attempts;
