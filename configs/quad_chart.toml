@@ -1,0 +1,23 @@
+[map]
+family = "quadratic"
+B = 0.7
+[grid]
+x = { name = "M1", min = -0.12, max = 0.20, n = 1001 }
+y = { name = "M2", min = 0.68, max = 0.98, n = 1001 }
+attempts = 1
+delta = 0.01
+[analysis]
+n_transient = 10000
+n_relax = 10000
+n_steps = 100000
+segment = 1000000
+angles = true
+histogram_bins = 0
+window_length = 0
+[labels]
+le_zero = 1e-3
+beta_min = 1e-4
+confirm_steps = 1000000
+[output]
+directory = "data/quad_chart"
+chunk_pixels = 10000
