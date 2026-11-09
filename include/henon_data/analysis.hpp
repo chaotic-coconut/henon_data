@@ -76,6 +76,8 @@ namespace henon_data
   // backward over the stored orbit: e_ss with apply_Jinv (tends to E^ss), n_cs with apply_JT (normal of E^cs).
   // beta1 = angle between E^u and E^cs = asin|e_u . n_cs|  (uniform hyperbolicity, dim E^u = 1)
   // beta2 = angle between E^cu and E^ss = asin|n_cu . e_ss| (pseudohyperbolicity)
+  // analyze() returns raw minima, meaningful only when the corresponding Lyapunov gap is positive;
+  // label_orbit drops angles and histograms whose gaps are unresolved.
   // LE1 from the growth of e_u, LE3 = -(growth of n_cu), LE2 = log|B| - LE1 - LE3 (det J = B).
   inline analysis analyze(const henon_map &m, vec3 s, const analysis_options &opt)
   {

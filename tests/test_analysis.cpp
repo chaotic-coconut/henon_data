@@ -227,14 +227,29 @@ TEST_CASE("Analysis reproduces the stable quadratic fixed point exponent and win
   const auto s = initial_condition(seed_for(0, 0, 0, 0), {0.3, 0.3, 0.3}, 0.01);
   auto opt = options(100000);
   opt.window_length = 64;
-  const auto a = analyze(m, s, opt);
+  opt.histogram_bins = 10;
+  const auto labelled = label_orbit(m, s, opt, {});
+  const auto &a = labelled.result;
   REQUIRE(a.st == status::success);
   // Known-answer exponent log(0.9696192...) = -0.0308518663; requested margin is 1e-8.
   REQUIRE(a.lyapunov_exponents[0] == Catch::Approx(-0.0308518663).margin(1e-8));
   REQUIRE(a.window.size() == 64);
   for (const auto sample : a.window)
     REQUIRE(sample == 0.3f);
-  REQUIRE(classify(a, {}) == regime::regular);
+  REQUIRE(labelled.label == regime::regular);
+  REQUIRE(a.min_beta1.has_value());
+  REQUIRE(a.beta1_histogram.has_value());
+  REQUIRE_FALSE(a.min_beta2.has_value());
+  REQUIRE_FALSE(a.beta2_histogram.has_value());
+}
+
+TEST_CASE("Two unstable directions need only beta2 for hyperbolic classification", "[analysis]")
+{
+  analysis a{};
+  a.st = status::success;
+  a.lyapunov_exponents = {0.01, 0.0095, -0.37};
+  a.min_beta2 = 0.1;
+  REQUIRE(classify(a, {}) == regime::hyperbolic);
 }
 
 TEST_CASE("Analysis starting near a saddle is not mistaken for a fixed point", "[analysis]")

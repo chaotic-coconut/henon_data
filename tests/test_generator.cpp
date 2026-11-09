@@ -10,6 +10,7 @@
 #include <parquet/file_reader.h>
 
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <numeric>
 #include <sstream>
@@ -183,6 +184,9 @@ TEST_CASE("Generator writes deterministic resumable Parquet chunks", "[generator
     const auto statuses = column<arrow::UInt8Array>(p, "status");
     const auto regimes = column<arrow::UInt8Array>(p, "regime");
     const auto steps = column<arrow::Int64Array>(p, "n_steps");
+    const auto le1 = column<arrow::DoubleArray>(p, "le1");
+    const auto le2 = column<arrow::DoubleArray>(p, "le2");
+    const auto beta1 = column<arrow::DoubleArray>(p, "min_beta1");
     const auto below = column<arrow::UInt64Array>(p, "beta1_below");
     const auto hist = column<arrow::FixedSizeListArray>(p, "beta1_hist");
     const auto counts = std::dynamic_pointer_cast<arrow::UInt64Array>(hist->values());
@@ -201,7 +205,9 @@ TEST_CASE("Generator writes deterministic resumable Parquet chunks", "[generator
         auto samples = below->Value(row);
         for (std::int64_t k = 0; k < hist->value_length(); ++k)
           samples += counts->Value(hist->value_offset(row) + k);
-        REQUIRE(samples == 100000);
+        const bool resolved = le1->Value(row) - le2->Value(row) > label_options{}.le_zero;
+        REQUIRE(samples == (resolved ? std::uint64_t{100000} : std::uint64_t{0}));
+        REQUIRE(std::isnan(beta1->Value(row)) == !resolved);
         REQUIRE(column<arrow::Int32Array>(w, "i")->Value(successes) == column<arrow::Int32Array>(p, "i")->Value(row));
         REQUIRE(column<arrow::Int32Array>(w, "j")->Value(successes) == column<arrow::Int32Array>(p, "j")->Value(row));
         REQUIRE(column<arrow::Int32Array>(w, "attempt")->Value(successes) == column<arrow::Int32Array>(p, "attempt")->Value(row));
