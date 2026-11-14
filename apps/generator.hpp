@@ -43,10 +43,36 @@ namespace henon_data
     return {zp, zp, zp};
   }
 
+  struct task_input
+  {
+    double x, y;
+    henon_map m;
+    std::uint64_t seed;
+    vec3 s0;
+  };
+
+  inline task_input make_task(const config &cfg, std::int64_t i, std::int64_t j, std::int64_t attempt)
+  {
+    const double x = axis_value(cfg.x, i);
+    const double y = axis_value(cfg.y, j);
+    const auto m = map_at(cfg, x, y);
+    const auto seed = seed_for(cfg.family == "quadratic" ? 0 : 1, static_cast<std::uint64_t>(i), static_cast<std::uint64_t>(j),
+                               static_cast<std::uint64_t>(attempt));
+    const auto s0 = initial_condition(seed, center(cfg, m), cfg.delta);
+    return {x, y, m, seed, s0};
+  }
+
   struct build_info
   {
     std::string git_hash, compiler, build_type;
   };
+
+  inline std::shared_ptr<arrow::KeyValueMetadata> make_metadata(const config &cfg, const build_info &build)
+  {
+    return arrow::key_value_metadata({"config_toml", "git_hash", "compiler", "build_type", "regime_names", "status_names"},
+                                     {cfg.text, build.git_hash, build.compiler, build.build_type,
+                                      "0:escaped,1:regular,2:chaotic,3:pseudohyperbolic,4:hyperbolic", "0:success,1:escaped"});
+  }
 
   struct run_summary
   {
@@ -79,10 +105,7 @@ namespace henon_data
       if (existing != cfg.text)
         throw std::runtime_error("output directory belongs to a different config");
     }
-    const auto metadata =
-        arrow::key_value_metadata({"config_toml", "git_hash", "compiler", "build_type", "regime_names", "status_names"},
-                                  {cfg.text, build.git_hash, build.compiler, build.build_type,
-                                   "0:escaped,1:regular,2:chaotic,3:pseudohyperbolic,4:hyperbolic", "0:success,1:escaped"});
+    const auto metadata = make_metadata(cfg, build);
     const auto check_metadata = [&](const std::filesystem::path &path)
     {
       const auto source = output_detail::unwrap(arrow::io::ReadableFile::Open(path.string()));
@@ -159,20 +182,15 @@ namespace henon_data
             const auto i = p % cfg.x.n;
             const auto j = p / cfg.x.n;
             const auto attempt = t % cfg.attempts;
-            const double x = axis_value(cfg.x, i);
-            const double y = axis_value(cfg.y, j);
-            const auto m = map_at(cfg, x, y);
-            const auto seed = seed_for(cfg.family == "quadratic" ? 0 : 1, static_cast<std::uint64_t>(i), static_cast<std::uint64_t>(j),
-                                       static_cast<std::uint64_t>(attempt));
-            const auto s0 = initial_condition(seed, center(cfg, m), cfg.delta);
+            const auto task = make_task(cfg, i, j, attempt);
             rows[index] = {static_cast<std::int32_t>(i),
                            static_cast<std::int32_t>(j),
                            static_cast<std::int32_t>(attempt),
-                           x,
-                           y,
-                           seed,
-                           s0,
-                           label_orbit(m, s0, cfg.analysis, cfg.labels)};
+                           task.x,
+                           task.y,
+                           task.seed,
+                           task.s0,
+                           label_orbit(task.m, task.s0, cfg.analysis, cfg.labels)};
           }
           catch (...)
           {

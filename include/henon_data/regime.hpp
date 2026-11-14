@@ -55,30 +55,31 @@ namespace henon_data
       return regime::pseudohyperbolic;
     return regime::chaotic;
   }
+  inline void clear_unresolved_angles(analysis &a, const label_options &lab)
+  {
+    const auto &le = a.lyapunov_exponents;
+    if (le[0] - le[1] <= lab.le_zero)
+    {
+      a.min_beta1.reset();
+      a.beta1_histogram.reset();
+    }
+    if (le[1] - le[2] <= lab.le_zero)
+    {
+      a.min_beta2.reset();
+      a.beta2_histogram.reset();
+    }
+  }
+
   inline labelled_orbit label_orbit(const henon_map &m, vec3 s, analysis_options opt, const label_options &lab)
   {
-    const auto clear_unresolved_angles = [&](analysis &a)
-    {
-      const auto &le = a.lyapunov_exponents;
-      if (le[0] - le[1] <= lab.le_zero)
-      {
-        a.min_beta1.reset();
-        a.beta1_histogram.reset();
-      }
-      if (le[1] - le[2] <= lab.le_zero)
-      {
-        a.min_beta2.reset();
-        a.beta2_histogram.reset();
-      }
-    };
     auto result = analyze(m, s, opt);
-    clear_unresolved_angles(result);
+    clear_unresolved_angles(result, lab);
     auto label = classify(result, lab);
     if ((label == regime::pseudohyperbolic || label == regime::hyperbolic) && lab.confirm_steps > opt.n_steps)
     {
       opt.n_steps = lab.confirm_steps;
       result = analyze(m, s, opt);
-      clear_unresolved_angles(result);
+      clear_unresolved_angles(result, lab);
       label = classify(result, lab);
     }
     return {std::move(result), label, opt.n_steps};

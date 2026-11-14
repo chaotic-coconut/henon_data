@@ -1,4 +1,5 @@
 #include "generator.hpp"
+#include "point.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_exception.hpp>
@@ -345,4 +346,132 @@ TEST_CASE("Generator refuses a changed chunk layout without the config file", "[
   REQUIRE(files() == before);
   REQUIRE_FALSE(std::filesystem::exists(root / "config.toml"));
   REQUIRE_FALSE(std::filesystem::exists(root / "config.toml.tmp"));
+}
+
+TEST_CASE("Point recomputation reproduces stored tasks and supplies extra histograms", "[generator]")
+{
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("henon-point-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  REQUIRE(std::filesystem::create_directory(root));
+  const temporary_directory cleanup{root};
+  const auto cfg = parse_config(small_config(root));
+  const build_info build{"test-hash", "test-compiler", "Release"};
+  std::ostringstream progress;
+  REQUIRE(run(cfg, build, progress).chunks_computed == 2);
+  const auto equal_double = [](double actual, double expected)
+  {
+    CAPTURE(actual, expected);
+    REQUIRE((actual == expected || (std::isnan(actual) && std::isnan(expected))));
+  };
+  bool checked_histograms = false;
+  std::int64_t checked_rows = 0;
+  for (const auto filename : {"part-00000.parquet", "part-00001.parquet"})
+  {
+    const auto points = read_table(root / "points" / filename);
+    const auto windows = read_table(root / "windows" / filename);
+    std::int64_t window_row = 0;
+    for (std::int64_t row = 0; row < points->num_rows(); ++row)
+    {
+      const auto i = column<arrow::Int32Array>(points, "i")->Value(row);
+      const auto j = column<arrow::Int32Array>(points, "j")->Value(row);
+      const auto attempt = column<arrow::Int32Array>(points, "attempt")->Value(row);
+      const auto steps = column<arrow::Int64Array>(points, "n_steps")->Value(row);
+      CAPTURE(filename, row, i, j, attempt);
+      const auto task = recompute_point(cfg, i, j, attempt, steps, cfg.analysis.window_length, 0);
+      const auto &a = task.labelled.result;
+      REQUIRE(task.labelled.n_steps == steps);
+      REQUIRE(task.seed == column<arrow::UInt64Array>(points, "seed")->Value(row));
+      REQUIRE(std::to_underlying(a.st) == column<arrow::UInt8Array>(points, "status")->Value(row));
+      REQUIRE(std::to_underlying(task.labelled.label) == column<arrow::UInt8Array>(points, "regime")->Value(row));
+      for (const auto [c, name] : std::array{"le1", "le2", "le3"} | std::views::enumerate)
+        equal_double(a.lyapunov_exponents[c], column<arrow::DoubleArray>(points, name)->Value(row));
+      constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+      equal_double(a.min_beta1.value_or(nan), column<arrow::DoubleArray>(points, "min_beta1")->Value(row));
+      equal_double(a.min_beta2.value_or(nan), column<arrow::DoubleArray>(points, "min_beta2")->Value(row));
+      REQUIRE_FALSE(a.beta1_histogram.has_value());
+      REQUIRE_FALSE(a.beta2_histogram.has_value());
+      if (a.st == status::success)
+      {
+        REQUIRE(column<arrow::Int32Array>(windows, "i")->Value(window_row) == i);
+        REQUIRE(column<arrow::Int32Array>(windows, "j")->Value(window_row) == j);
+        REQUIRE(column<arrow::Int32Array>(windows, "attempt")->Value(window_row) == attempt);
+        const auto series = column<arrow::FixedSizeListArray>(windows, "series");
+        const auto values = std::dynamic_pointer_cast<arrow::FloatArray>(series->values());
+        REQUIRE(values);
+        REQUIRE(a.window.size() == static_cast<std::size_t>(series->value_length()));
+        for (std::int64_t k = 0; k < series->value_length(); ++k)
+          REQUIRE(a.window[static_cast<std::size_t>(k)] == values->Value(series->value_offset(window_row) + k));
+        ++window_row;
+      }
+      else
+        REQUIRE(a.window.empty());
+      if (!checked_histograms && (task.labelled.label == regime::chaotic || task.labelled.label == regime::pseudohyperbolic))
+      {
+        const auto requested_window = 2 * cfg.analysis.window_length;
+        const auto out_dir = root / "extra";
+        auto point_build = build;
+        point_build.git_hash = "point-hash";
+        std::ostringstream warnings;
+        write_point(root, i, j, attempt, steps, requested_window, 50, out_dir, point_build, warnings);
+        REQUIRE(warnings.str().find(build.git_hash) != std::string::npos);
+        REQUIRE(warnings.str().find(point_build.git_hash) != std::string::npos);
+        const auto extra_points = read_table(out_dir / "points.parquet");
+        const auto extra_windows = read_table(out_dir / "windows.parquet");
+        REQUIRE(extra_points->num_rows() == 1);
+        REQUIRE(extra_windows->num_rows() == 1);
+        for (const auto name : {"beta1_hist", "beta2_hist"})
+        {
+          const auto hist = column<arrow::FixedSizeListArray>(extra_points, name);
+          REQUIRE(hist->value_length() == 50);
+          REQUIRE(hist->values()->length() == 50);
+        }
+        REQUIRE(column<arrow::FixedSizeListArray>(extra_windows, "series")->value_length() == requested_window);
+        REQUIRE(column<arrow::Int64Array>(extra_points, "n_steps")->Value(0) == steps);
+        std::ostringstream request;
+        request << "i=" << i << ",j=" << j << ",attempt=" << attempt << ",n_steps=" << steps << ",window_length=" << requested_window
+                << ",histogram_bins=50";
+        for (const auto &table : {extra_points, extra_windows})
+        {
+          const auto metadata = table->schema()->metadata();
+          REQUIRE(metadata);
+          REQUIRE(unwrap(metadata->Get("point_request")) == request.str());
+          REQUIRE(unwrap(metadata->Get("config_toml")) == cfg.text);
+        }
+        checked_histograms = true;
+      }
+      ++checked_rows;
+    }
+    REQUIRE(window_row == windows->num_rows());
+  }
+  REQUIRE(checked_rows == 8);
+  REQUIRE(checked_histograms);
+}
+
+TEST_CASE("Point recomputation rejects invalid indices and analysis options", "[generator]")
+{
+  const auto cfg = parse_config(small_config("unused"));
+  for (const auto indices :
+       std::array<std::array<std::int64_t, 3>, 6>{{{-1, 0, 0}, {2, 0, 0}, {0, -1, 0}, {0, 2, 0}, {0, 0, -1}, {0, 0, 2}}})
+    REQUIRE_THROWS_AS(recompute_point(cfg, indices[0], indices[1], indices[2], 100000, 64, 0), std::out_of_range);
+  REQUIRE_THROWS_AS(recompute_point(cfg, 0, 0, 0, 0, 0, 0), std::runtime_error);
+  REQUIRE_THROWS_AS(recompute_point(cfg, 0, 0, 0, 100000, 100001, 0), std::runtime_error);
+}
+
+TEST_CASE("Point output writes an empty windows table for an escaped orbit", "[generator]")
+{
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("henon-point-escaped-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  REQUIRE(std::filesystem::create_directory(root));
+  const temporary_directory cleanup{root};
+  auto cfg = parse_config(small_config(root));
+  cfg.x.min = -0.12;
+  cfg.y.min = 0.98;
+  cfg.analysis.histogram_bins = 0;
+  const std::array rows{recompute_point(cfg, 0, 0, 0, 100000, cfg.analysis.window_length, 0)};
+  REQUIRE(rows[0].labelled.result.st == status::escaped);
+  const auto metadata = make_metadata(cfg, {"test", "test", "Release"});
+  output_detail::write_file(root / "points.parquet", *output_detail::points_batch(cfg, rows, metadata), false);
+  output_detail::write_file(root / "windows.parquet", *output_detail::windows_batch(cfg, rows, metadata), true);
+  REQUIRE(read_table(root / "points.parquet")->num_rows() == 1);
+  REQUIRE(read_table(root / "windows.parquet")->num_rows() == 0);
 }
