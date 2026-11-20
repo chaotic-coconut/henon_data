@@ -5,6 +5,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include <algorithm>
 #include <array>
@@ -189,6 +190,7 @@ TEST_CASE("Analysis without angles keeps the same exponents", "[analysis]")
   REQUIRE(without.st == status::success);
   REQUIRE_FALSE(without.min_beta1.has_value());
   REQUIRE_FALSE(without.min_beta2.has_value());
+  REQUIRE_FALSE(without.min_beta2_prefix.has_value());
   REQUIRE(without.lyapunov_exponents == with_angles.lyapunov_exponents);
   REQUIRE(classify(without, {}) == regime::chaotic);
 }
@@ -271,6 +273,9 @@ TEST_CASE("Area gaps preserve analysis bits and respect segment boundaries", "[a
     REQUIRE(std::ranges::equal(off.lyapunov_exponents, on.lyapunov_exponents, {}, double_bits, double_bits));
     REQUIRE(double_bits(*off.min_beta1) == double_bits(*on.min_beta1));
     REQUIRE(double_bits(*off.min_beta2) == double_bits(*on.min_beta2));
+    REQUIRE(off.min_beta2_prefix.has_value());
+    REQUIRE(on.min_beta2_prefix.has_value());
+    REQUIRE(double_bits(*off.min_beta2_prefix) == double_bits(*on.min_beta2_prefix));
     REQUIRE(std::ranges::equal(off.window_start, on.window_start, {}, double_bits, double_bits));
     REQUIRE(std::ranges::equal(off.window, on.window, {}, float_bits, float_bits));
     const auto check_histograms = [&](const std::optional<log_histogram> &a, const std::optional<log_histogram> &b)
@@ -302,20 +307,45 @@ TEST_CASE("Area gaps preserve analysis bits and respect segment boundaries", "[a
   }
 }
 
+TEST_CASE("The beta2 prefix minimum agrees with a shorter analysis", "[analysis][beta2-prefix]")
+{
+  const auto m = quadratic(0.05, 0.85, 0.7);
+  constexpr vec3 s{0.629, 0.630, 0.628};
+  // For n = 10, the first excluded state has a smaller angle than the sole prefix state.
+  for (const auto n : {100000, 10})
+  {
+    CAPTURE(n);
+    auto opt = options(n);
+    opt.segment = 7000;
+    const auto full = analyze(m, s, opt);
+    opt.n_steps /= 10;
+    const auto prefix = analyze(m, s, opt);
+    require_success(full);
+    require_success(prefix);
+    REQUIRE(full.min_beta2_prefix.has_value());
+    // The backward vectors differ only by the convergence error after the overlap.
+    CHECK_THAT(*full.min_beta2_prefix, Catch::Matchers::WithinRel(*prefix.min_beta2, 1e-12));
+    CHECK(*full.min_beta2 < *full.min_beta2_prefix);
+  }
+}
+
 TEST_CASE("Escaped analysis returns NaNs and no partial results", "[analysis]")
 {
   auto opt = options();
   opt.window_length = 4096;
   opt.histogram_bins = 1000;
+  opt.area_margins = {0.0};
   const auto a = analyze(maps[0], {5., 5., 5.}, opt);
   REQUIRE(a.st == status::escaped);
   for (const auto le : a.lyapunov_exponents)
     REQUIRE(std::isnan(le));
   REQUIRE_FALSE(a.min_beta1.has_value());
   REQUIRE_FALSE(a.min_beta2.has_value());
+  REQUIRE_FALSE(a.min_beta2_prefix.has_value());
   REQUIRE_FALSE(a.beta1_histogram.has_value());
   REQUIRE_FALSE(a.beta2_histogram.has_value());
   REQUIRE(a.window.empty());
+  REQUIRE(a.area_gaps.empty());
   REQUIRE(classify(a, {}) == regime::escaped);
 }
 
@@ -354,6 +384,7 @@ TEST_CASE("Analysis reproduces the stable quadratic fixed point exponent and win
   REQUIRE(a.beta1_histogram.has_value());
   REQUIRE_FALSE(a.min_beta2.has_value());
   REQUIRE_FALSE(a.beta2_histogram.has_value());
+  REQUIRE_FALSE(a.min_beta2_prefix.has_value());
 }
 
 TEST_CASE("Two unstable directions need only beta2 for hyperbolic classification", "[analysis]")
@@ -509,6 +540,7 @@ TEST_CASE("Analysis samples angles at the first measured point", "[analysis]")
   const double beta2 = std::asin(std::abs(dot(n_cu, e_ss)));
   const auto a = analyze(m, start(0, 0, m), opt);
   require_success(a);
+  REQUIRE_FALSE(a.min_beta2_prefix.has_value());
   INFO(std::setprecision(17) << "beta1=" << *a.min_beta1 << ", expected=" << beta1 << ", beta2=" << *a.min_beta2 << ", expected=" << beta2);
   // The plain-loop reference uses the same p_0; requested sampling-index tolerance is 1e-12.
   REQUIRE(std::abs(*a.min_beta1 - beta1) < 1e-12);

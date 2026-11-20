@@ -66,6 +66,7 @@ namespace henon_data
     if (le[1] - le[2] <= lab.le_zero)
     {
       a.min_beta2.reset();
+      a.min_beta2_prefix.reset();
       a.beta2_histogram.reset();
     }
   }

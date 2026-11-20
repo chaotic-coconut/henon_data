@@ -81,6 +81,7 @@ namespace henon_data
     vec3 window_start{};             // state before the window
     std::vector<float> window;       // window[i] = z after i + 1 measurement steps
     std::vector<area_gap> area_gaps; // same order as analysis_options::area_margins
+    std::optional<double> min_beta2_prefix;
   };
 
   namespace analysis_detail
@@ -179,13 +180,16 @@ namespace henon_data
       sum_u += std::log(norms[0]);
       const double log_norm_cu = std::log(norms[1]);
       sum_cu += log_norm_cu;
-      const auto step = g + 1;
-      // The cofactor map on the unit normal gives the area stretch in E^cu.
-      for (auto &tracker : area_trackers)
-        tracker.push(log_abs_B + log_norm_cu, step);
-      if (step == prefix)
-        for (std::size_t i = 0; i < area_trackers.size(); ++i)
-          result.area_gaps[i].prefix = area_trackers[i].gap(step);
+      if (!area_trackers.empty())
+      {
+        const auto step = g + 1;
+        // The cofactor map on the unit normal gives the area stretch in E^cu.
+        for (auto &tracker : area_trackers)
+          tracker.push(log_abs_B + log_norm_cu, step);
+        if (step == prefix)
+          for (std::size_t i = 0; i < area_trackers.size(); ++i)
+            result.area_gaps[i].prefix = area_trackers[i].gap(step);
+      }
       if (g < opt.window_length)
         result.window[static_cast<std::size_t>(g)] = static_cast<float>(s[2]);
     };
@@ -226,10 +230,11 @@ namespace henon_data
       jacobians.reserve(capacity + static_cast<std::size_t>(opt.n_relax));
       unstable.reserve(capacity);
       normals.reserve(capacity);
-      double minimum1 = 1., minimum2 = 1.;
+      double minimum1 = 1., minimum2 = 1., minimum2_prefix = 1.;
       for (std::int64_t g = 0; g < opt.n_steps;)
       {
         const auto length = std::min(opt.segment, opt.n_steps - g);
+        const auto prefix_end = prefix - g;
         jacobians.clear();
         unstable.clear();
         normals.clear();
@@ -270,6 +275,8 @@ namespace henon_data
             const double s2 = std::abs(dot(normals[index], e_ss));
             minimum1 = std::min(minimum1, s1);
             minimum2 = std::min(minimum2, s2);
+            if (i < prefix_end)
+              minimum2_prefix = std::min(minimum2_prefix, s2);
             if (opt.histogram_bins != 0)
             {
               bin(*result.beta1_histogram, s1);
@@ -284,6 +291,8 @@ namespace henon_data
       }
       result.min_beta1 = std::asin(std::min(minimum1, 1.));
       result.min_beta2 = std::asin(std::min(minimum2, 1.));
+      if (prefix > 0)
+        result.min_beta2_prefix = std::asin(std::min(minimum2_prefix, 1.));
     }
     const double le1 = sum_u / opt.n_steps;
     const double le3 = -sum_cu / opt.n_steps;
