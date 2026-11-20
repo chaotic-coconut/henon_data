@@ -50,11 +50,12 @@ namespace henon_data
       return prefix.empty() ? std::string(key) : std::string(prefix) + "." + std::string(key);
     }
 
-    inline void check_keys(const toml::table &table, std::string_view prefix, std::initializer_list<std::string_view> keys)
+    inline void check_keys(const toml::table &table, std::string_view prefix, std::initializer_list<std::string_view> keys,
+                           std::initializer_list<std::string_view> optional_keys = {})
     {
       for (const auto &[key, node] : table)
       {
-        if (std::find(keys.begin(), keys.end(), key.str()) == keys.end())
+        if (std::ranges::find(keys, key.str()) == keys.end() && std::ranges::find(optional_keys, key.str()) == optional_keys.end())
           throw std::runtime_error("Unknown key: " + key_path(prefix, key.str()));
       }
       for (const auto key : keys)
@@ -134,7 +135,8 @@ namespace henon_data
     const auto &analysis_table = table_at(root, "analysis");
     check_keys(analysis_table, "analysis", {"n_transient", "n_relax", "n_steps", "segment", "angles", "histogram_bins", "window_length"});
     const auto &labels = table_at(root, "labels");
-    check_keys(labels, "labels", {"le_zero", "beta_min", "confirm_steps"});
+    check_keys(labels, "labels", {"le_zero", "beta_min", "confirm_steps"},
+               {"area_margins", "area_margin_decide", "area_drift_min", "beta2_fall_ratio"});
     const auto &output = table_at(root, "output");
     check_keys(output, "output", {"directory", "chunk_pixels"});
 
@@ -185,6 +187,33 @@ namespace henon_data
     c.labels.confirm_steps = value<std::int64_t>(labels, "confirm_steps", "labels");
     if (c.labels.confirm_steps != 0 && c.labels.confirm_steps < a.n_steps)
       throw std::runtime_error("labels.confirm_steps must be 0 or >= analysis.n_steps");
+    if (const auto *node = labels.get("area_margins"))
+    {
+      const auto *margins = node->as_array();
+      if (!margins || margins->empty())
+        throw std::runtime_error("labels.area_margins must be a nonempty array");
+      c.labels.area_margins.clear();
+      for (const auto &entry : *margins)
+      {
+        const auto fraction = entry.value<double>();
+        if ((!entry.is_integer() && !entry.is_floating_point()) || !fraction || !std::isfinite(*fraction) || *fraction < 0. ||
+            (!c.labels.area_margins.empty() && *fraction <= c.labels.area_margins.back()))
+          throw std::runtime_error("labels.area_margins must be finite, nonnegative, and strictly increasing");
+        c.labels.area_margins.push_back(*fraction);
+      }
+    }
+    if (labels.contains("area_margin_decide"))
+      c.labels.area_margin_decide = value<double>(labels, "area_margin_decide", "labels");
+    if (std::ranges::find(c.labels.area_margins, c.labels.area_margin_decide) == c.labels.area_margins.end())
+      throw std::runtime_error("labels.area_margin_decide must match an entry in labels.area_margins");
+    if (labels.contains("area_drift_min"))
+      c.labels.area_drift_min = value<std::int64_t>(labels, "area_drift_min", "labels");
+    if (c.labels.area_drift_min < 1)
+      throw std::runtime_error("labels.area_drift_min must be >= 1");
+    if (labels.contains("beta2_fall_ratio"))
+      c.labels.beta2_fall_ratio = value<double>(labels, "beta2_fall_ratio", "labels");
+    if (!(0. < c.labels.beta2_fall_ratio && c.labels.beta2_fall_ratio <= 1.))
+      throw std::runtime_error("labels.beta2_fall_ratio must be in (0, 1]");
     c.directory = value<std::string>(output, "directory", "output");
     if (c.directory.empty())
       throw std::runtime_error("output.directory must not be empty");

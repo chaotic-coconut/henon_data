@@ -37,9 +37,16 @@ namespace henon_data
     if (window_length > int32_max || histogram_bins > static_cast<std::size_t>(int32_max))
       throw std::runtime_error("window_length or histogram_bins exceeds supported output dimensions");
     const auto task = make_task(cfg, i, j, attempt);
-    auto result = analyze(task.m, task.s0, opt);
-    clear_unresolved_angles(result, cfg.labels);
-    const auto label = classify(result, cfg.labels);
+    std::optional<double> initial_mean;
+    if (n_steps > cfg.analysis.n_steps)
+    {
+      auto initial_opt = cfg.analysis;
+      initial_opt.window_length = 0;
+      initial_opt.histogram_bins = 0;
+      const auto initial = label_detail::run_analysis(task.m, task.s0, std::move(initial_opt), cfg.labels);
+      if (label_detail::confirmation_candidate(initial.label))
+        initial_mean = label_detail::mean_area(initial.result);
+    }
     return {static_cast<std::int32_t>(i),
             static_cast<std::int32_t>(j),
             static_cast<std::int32_t>(attempt),
@@ -47,7 +54,7 @@ namespace henon_data
             task.y,
             task.seed,
             task.s0,
-            {std::move(result), label, n_steps}};
+            label_detail::run_analysis(task.m, task.s0, std::move(opt), cfg.labels, initial_mean)};
   }
   inline void write_point(const std::filesystem::path &run_dir, std::int64_t i, std::int64_t j, std::int64_t attempt, std::int64_t n_steps,
                           std::int64_t window_length, std::size_t histogram_bins, const std::filesystem::path &out_dir,

@@ -210,6 +210,13 @@ TEST_CASE("Area record gaps count strict records and the open gap", "[analysis][
   }
   REQUIRE(zero.gap(8) == 5);
   REQUIRE(margin.gap(8) == 7);
+
+  // Each tiny increment makes a record, even though 1.0 + 0x1p-54 rounds to 1.0.
+  analysis_detail::area_gap_tracker tiny(0.);
+  tiny.push(1.0, 1);
+  tiny.push(0x1p-54, 2);
+  tiny.push(0x1p-54, 3);
+  REQUIRE(tiny.gap(3) == 1);
 }
 
 TEST_CASE("Analysis reproduces reference area record gaps", "[analysis][area-gaps]")
@@ -238,14 +245,6 @@ TEST_CASE("Analysis reproduces reference area record gaps", "[analysis][area-gap
     CHECK(a.area_gaps[0].final == 86);
     CHECK(a.area_gaps[1].prefix == 88);
     CHECK(a.area_gaps[1].final == 90);
-
-    // Exact summation of the same increments puts a near-tie below the current record.
-    opt.area_margins = {0.0015784496482691293};
-    const auto near_tie = analyze(m, s, opt);
-    REQUIRE(near_tie.st == status::success);
-    REQUIRE(near_tie.area_gaps.size() == 1);
-    CHECK(near_tie.area_gaps.front().prefix == 86);
-    CHECK(near_tie.area_gaps.front().final == 88);
   }
 }
 
@@ -317,6 +316,8 @@ TEST_CASE("The beta2 prefix minimum agrees with a shorter analysis", "[analysis]
     CAPTURE(n);
     auto opt = options(n);
     opt.segment = 7000;
+    if (n == 100000)
+      opt.n_transient = 7000;
     const auto full = analyze(m, s, opt);
     opt.n_steps /= 10;
     const auto prefix = analyze(m, s, opt);
@@ -326,6 +327,13 @@ TEST_CASE("The beta2 prefix minimum agrees with a shorter analysis", "[analysis]
     // The backward vectors differ only by the convergence error after the overlap.
     CHECK_THAT(*full.min_beta2_prefix, Catch::Matchers::WithinRel(*prefix.min_beta2, 1e-12));
     CHECK(*full.min_beta2 < *full.min_beta2_prefix);
+    if (n == 100000)
+    {
+      opt.n_steps = opt.segment;
+      const auto first_segment = analyze(m, s, opt);
+      require_success(first_segment);
+      REQUIRE(*first_segment.min_beta2 > *full.min_beta2_prefix);
+    }
   }
 }
 
@@ -561,6 +569,8 @@ TEST_CASE("Confirmation rejects a provisional pseudohyperbolic Fig 9 orbit", "[a
   require_success(confirmed.result);
   INFO(std::setprecision(17) << "confirmed beta2=" << *confirmed.result.min_beta2);
   REQUIRE(confirmed.label == regime::chaotic);
+  REQUIRE_FALSE(confirmed.beta2_unresolved.has_value());
+  REQUIRE_FALSE(confirmed.area_drift.has_value());
 }
 
 TEST_CASE("Confirmation preserves both reference pseudohyperbolic labels", "[analysis][slow]")
@@ -626,4 +636,43 @@ TEST_CASE("Pseudohyperbolic confirmation uses the custom horizon", "[analysis]")
   REQUIRE(confirmed.result.beta1_histogram.has_value());
   const auto &h = *confirmed.result.beta1_histogram;
   REQUIRE(std::accumulate(h.counts.begin(), h.counts.end(), h.below) == 200000);
+}
+
+TEST_CASE("Area drift distinguishes the confirmed quadratic reference orbits", "[analysis][ph-checks]")
+{
+  auto opt = options(100000);
+  opt.n_transient = 100000;
+  label_options lab;
+  lab.confirm_steps = 1000000;
+  const auto check = [&](const auto &m, vec3 s, const std::array<std::int64_t, 3> &drifts, bool drift)
+  {
+    const auto initial = analyze(m, s, opt);
+    const auto abar = initial.lyapunov_exponents[0] + initial.lyapunov_exponents[1];
+    const auto confirmed = label_orbit(m, s, opt, lab);
+    REQUIRE(confirmed.label == regime::pseudohyperbolic);
+    REQUIRE(confirmed.n_steps == lab.confirm_steps);
+    REQUIRE(confirmed.area_checks.size() == drifts.size());
+    for (std::size_t i = 0; i < drifts.size(); ++i)
+    {
+      CAPTURE(i);
+      const auto &area = confirmed.area_checks[i];
+      REQUIRE(area.has_value());
+      CHECK(area->epsilon == lab.area_margins[i] * abar);
+      CHECK(area->gap.final - area->gap.prefix == drifts[i]);
+    }
+    INFO("beta2_unresolved = " << (confirmed.beta2_unresolved ? (*confirmed.beta2_unresolved ? "true" : "false") : "null"));
+    CHECK(confirmed.area_drift == drift);
+  };
+  SECTION("B = 0.7") { check(quadratic(-0.02, 0.85, 0.7), {0.511, 0.512, 0.510}, {0, 0, 0}, false); }
+  SECTION("B = 0.5")
+  {
+    const auto m = quadratic(0.1912, 0.8008, 0.5);
+    constexpr vec3 s{0.613, 0.614, 0.612};
+    check(m, s, {50, 36, 36}, true);
+    // A threshold at the zero-margin drift distinguishes both the index and the inclusive comparison.
+    lab.area_margin_decide = 0.0;
+    lab.area_drift_min = 50;
+    const auto confirmed = label_orbit(m, s, opt, lab);
+    CHECK(confirmed.area_drift == true);
+  }
 }

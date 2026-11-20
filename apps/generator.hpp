@@ -69,9 +69,12 @@ namespace henon_data
 
   inline std::shared_ptr<arrow::KeyValueMetadata> make_metadata(const config &cfg, const build_info &build)
   {
-    return arrow::key_value_metadata({"config_toml", "git_hash", "compiler", "build_type", "regime_names", "status_names"},
+    const auto &lab = cfg.labels;
+    const auto ph_checks = std::format(R"({{"area_margins":{},"area_margin_decide":{},"area_drift_min":{},"beta2_fall_ratio":{}}})",
+                                       lab.area_margins, lab.area_margin_decide, lab.area_drift_min, lab.beta2_fall_ratio);
+    return arrow::key_value_metadata({"config_toml", "git_hash", "compiler", "build_type", "regime_names", "status_names", "ph_checks"},
                                      {cfg.text, build.git_hash, build.compiler, build.build_type,
-                                      "0:escaped,1:regular,2:chaotic,3:pseudohyperbolic,4:hyperbolic", "0:success,1:escaped"});
+                                      "0:escaped,1:regular,2:chaotic,3:pseudohyperbolic,4:hyperbolic", "0:success,1:escaped", ph_checks});
   }
 
   struct run_summary
@@ -111,7 +114,7 @@ namespace henon_data
       const auto source = output_detail::unwrap(arrow::io::ReadableFile::Open(path.string()));
       const auto footer = parquet::ReadMetaData(source);
       const auto stored = footer->key_value_metadata();
-      for (const auto key : {"config_toml", "git_hash", "compiler", "build_type"})
+      for (const auto key : {"config_toml", "git_hash", "compiler", "build_type", "ph_checks"})
       {
         const auto expected = output_detail::unwrap(metadata->Get(key));
         const auto actual = stored ? stored->Get(key) : arrow::Result<std::string>(arrow::Status::KeyError(key));

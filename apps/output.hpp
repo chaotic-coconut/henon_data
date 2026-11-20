@@ -8,10 +8,13 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <format>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <stdexcept>
@@ -61,7 +64,13 @@ namespace henon_data::output_detail
       Builder builder;
       check(builder.Reserve(static_cast<std::int64_t>(rows.size())));
       for (const auto *row : rows)
-        check(builder.Append(get(*row)));
+      {
+        const auto value = get(*row);
+        if constexpr (requires { value.has_value(); })
+          check(value ? builder.Append(*value) : builder.AppendNull());
+        else
+          check(builder.Append(value));
+      }
       add(name, unwrap(builder.Finish()));
     }
 
@@ -130,6 +139,23 @@ namespace henon_data::output_detail
         b.add(which == 0 ? "beta1_hist" : "beta2_hist", std::move(lists));
       }
     }
+    b.column<arrow::DoubleBuilder>("min_beta2_prefix", [](const auto &r) { return r.labelled.result.min_beta2_prefix; });
+    for (std::size_t m = 0; m < cfg.labels.area_margins.size(); ++m)
+    {
+      const auto area = [m](const task_result &r) -> std::optional<area_measurement>
+      {
+        const auto &checks = r.labelled.area_checks;
+        return m < checks.size() ? checks[m] : std::nullopt;
+      };
+      b.column<arrow::DoubleBuilder>(std::format("area_eps_{}", m),
+                                     [area](const auto &r) { return area(r).transform([](const auto &a) { return a.epsilon; }); });
+      b.column<arrow::Int64Builder>(std::format("area_gap_prefix_{}", m),
+                                    [area](const auto &r) { return area(r).transform([](const auto &a) { return a.gap.prefix; }); });
+      b.column<arrow::Int64Builder>(std::format("area_gap_final_{}", m),
+                                    [area](const auto &r) { return area(r).transform([](const auto &a) { return a.gap.final; }); });
+    }
+    b.column<arrow::BooleanBuilder>("beta2_unresolved", [](const auto &r) { return r.labelled.beta2_unresolved; });
+    b.column<arrow::BooleanBuilder>("area_drift", [](const auto &r) { return r.labelled.area_drift; });
     return b.finish(metadata);
   }
 

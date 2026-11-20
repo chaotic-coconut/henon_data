@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <format>
 #include <numeric>
 #include <sstream>
 #include <system_error>
@@ -59,7 +60,7 @@ namespace
     return a;
   }
 
-  std::string small_config(const std::filesystem::path &directory, int attempts = 2)
+  std::string small_config(const std::filesystem::path &directory, int attempts = 2, int confirm_steps = 0)
   {
     std::ostringstream text;
     text << R"([map]
@@ -82,7 +83,8 @@ window_length = 64
 [labels]
 le_zero = 1e-3
 beta_min = 1e-4
-confirm_steps = 0
+confirm_steps = )"
+         << confirm_steps << R"(
 [output]
 directory = ")"
          << directory.generic_string() << R"("
@@ -147,7 +149,7 @@ TEST_CASE("Generator writes deterministic resumable Parquet chunks", "[generator
                     ("henon-generator-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
   REQUIRE(std::filesystem::create_directory(root));
   const temporary_directory cleanup{root};
-  const auto cfg = parse_config(small_config(root / "first"));
+  const auto cfg = parse_config(small_config(root / "first", 2, 200000));
   const build_info build{"test-hash", "test-compiler", "Release"};
   std::ostringstream progress;
   const auto summary = run(cfg, build, progress);
@@ -158,6 +160,7 @@ TEST_CASE("Generator writes deterministic resumable Parquet chunks", "[generator
   REQUIRE_FALSE(progress.str().empty());
   std::array<std::shared_ptr<arrow::Table>, 2> points;
   std::int64_t total_rows = 0;
+  bool saw_confirmation = false, saw_short_run = false, saw_rejected_confirmation = false;
   for (std::size_t chunk = 0; chunk < 2; ++chunk)
   {
     const auto filename = chunk == 0 ? "part-00000.parquet" : "part-00001.parquet";
@@ -181,6 +184,8 @@ TEST_CASE("Generator writes deterministic resumable Parquet chunks", "[generator
       REQUIRE(unwrap(md->Get("build_type")) == build.build_type);
       REQUIRE(unwrap(md->Get("regime_names")) == "0:escaped,1:regular,2:chaotic,3:pseudohyperbolic,4:hyperbolic");
       REQUIRE(unwrap(md->Get("status_names")) == "0:success,1:escaped");
+      REQUIRE(unwrap(md->Get("ph_checks")) ==
+              R"({"area_margins":[0, 0.125, 0.25],"area_margin_decide":0.25,"area_drift_min":3,"beta2_fall_ratio":0.8})");
     }
     const auto statuses = column<arrow::UInt8Array>(p, "status");
     const auto regimes = column<arrow::UInt8Array>(p, "regime");
@@ -188,6 +193,10 @@ TEST_CASE("Generator writes deterministic resumable Parquet chunks", "[generator
     const auto le1 = column<arrow::DoubleArray>(p, "le1");
     const auto le2 = column<arrow::DoubleArray>(p, "le2");
     const auto beta1 = column<arrow::DoubleArray>(p, "min_beta1");
+    const auto beta2 = column<arrow::DoubleArray>(p, "min_beta2");
+    const auto beta2_prefix = column<arrow::DoubleArray>(p, "min_beta2_prefix");
+    const auto beta2_unresolved = column<arrow::BooleanArray>(p, "beta2_unresolved");
+    const auto area_drift = column<arrow::BooleanArray>(p, "area_drift");
     const auto below = column<arrow::UInt64Array>(p, "beta1_below");
     const auto hist = column<arrow::FixedSizeListArray>(p, "beta1_hist");
     const auto counts = std::dynamic_pointer_cast<arrow::UInt64Array>(hist->values());
@@ -200,14 +209,46 @@ TEST_CASE("Generator writes deterministic resumable Parquet chunks", "[generator
     for (std::int64_t row = 0; row < p->num_rows(); ++row)
     {
       REQUIRE(regimes->Value(row) <= 4);
-      REQUIRE(steps->Value(row) == 100000);
-      if (statuses->Value(row) == static_cast<std::uint8_t>(status::success))
+      const auto n_steps = steps->Value(row);
+      const bool success = statuses->Value(row) == static_cast<std::uint8_t>(status::success);
+      const bool confirmed = n_steps == cfg.labels.confirm_steps;
+      REQUIRE((n_steps == cfg.analysis.n_steps || confirmed));
+      const bool ph = regimes->Value(row) == std::to_underlying(regime::pseudohyperbolic);
+      saw_confirmation |= confirmed && ph;
+      saw_short_run |= success && !confirmed;
+      saw_rejected_confirmation |= confirmed && regimes->Value(row) == std::to_underlying(regime::chaotic);
+      CHECK(beta2_prefix->IsNull(row) == std::isnan(beta2->Value(row)));
+      CHECK(beta2_unresolved->IsValid(row) == (confirmed && ph));
+      CHECK(area_drift->IsValid(row) == (confirmed && ph));
+      if (confirmed && ph)
+      {
+        REQUIRE(beta2_prefix->IsValid(row));
+        CHECK(beta2_unresolved->Value(row) ==
+              (std::sin(beta2->Value(row)) < cfg.labels.beta2_fall_ratio * std::sin(beta2_prefix->Value(row))));
+      }
+      for (std::size_t m = 0; m < cfg.labels.area_margins.size(); ++m)
+      {
+        CAPTURE(m);
+        const auto eps = column<arrow::DoubleArray>(p, std::format("area_eps_{}", m));
+        const auto prefix = column<arrow::Int64Array>(p, std::format("area_gap_prefix_{}", m));
+        const auto final = column<arrow::Int64Array>(p, std::format("area_gap_final_{}", m));
+        const bool present = success && (m == 0 || confirmed);
+        CHECK(eps->IsValid(row) == present);
+        CHECK(prefix->IsValid(row) == present);
+        CHECK(final->IsValid(row) == present);
+        if (present)
+        {
+          CHECK((m == 0 ? eps->Value(row) == 0. : eps->Value(row) > 0.));
+          CHECK(prefix->Value(row) <= final->Value(row));
+        }
+      }
+      if (success)
       {
         auto samples = below->Value(row);
         for (std::int64_t k = 0; k < hist->value_length(); ++k)
           samples += counts->Value(hist->value_offset(row) + k);
         const bool resolved = le1->Value(row) - le2->Value(row) > label_options{}.le_zero;
-        REQUIRE(samples == (resolved ? std::uint64_t{100000} : std::uint64_t{0}));
+        REQUIRE(samples == (resolved ? static_cast<std::uint64_t>(n_steps) : std::uint64_t{0}));
         REQUIRE(std::isnan(beta1->Value(row)) == !resolved);
         REQUIRE(column<arrow::Int32Array>(w, "i")->Value(successes) == column<arrow::Int32Array>(p, "i")->Value(row));
         REQUIRE(column<arrow::Int32Array>(w, "j")->Value(successes) == column<arrow::Int32Array>(p, "j")->Value(row));
@@ -218,13 +259,16 @@ TEST_CASE("Generator writes deterministic resumable Parquet chunks", "[generator
     REQUIRE(w->num_rows() == successes);
   }
   REQUIRE(total_rows == 8);
+  REQUIRE(saw_confirmation);
+  REQUIRE(saw_short_run);
+  REQUIRE(saw_rejected_confirmation);
   for (const auto &entry : std::filesystem::recursive_directory_iterator(root))
     REQUIRE(entry.path().extension() != ".tmp");
   const auto resumed = run(cfg, build, progress);
   REQUIRE(resumed.chunks_computed == 0);
   REQUIRE(resumed.chunks_skipped == 2);
-  REQUIRE_THROWS_AS(run(parse_config(small_config(root / "first", 1)), build, progress), std::runtime_error);
-  const auto cfg2 = parse_config(small_config(root / "second"));
+  REQUIRE_THROWS_AS(run(parse_config(small_config(root / "first", 1, 200000)), build, progress), std::runtime_error);
+  const auto cfg2 = parse_config(small_config(root / "second", 2, 200000));
   REQUIRE(run(cfg2, build, progress).chunks_computed == 2);
   for (std::size_t chunk = 0; chunk < 2; ++chunk)
   {
@@ -354,7 +398,7 @@ TEST_CASE("Point recomputation reproduces stored tasks and supplies extra histog
                     ("henon-point-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
   REQUIRE(std::filesystem::create_directory(root));
   const temporary_directory cleanup{root};
-  const auto cfg = parse_config(small_config(root));
+  const auto cfg = parse_config(small_config(root, 2, 200000));
   const build_info build{"test-hash", "test-compiler", "Release"};
   std::ostringstream progress;
   REQUIRE(run(cfg, build, progress).chunks_computed == 2);
@@ -405,7 +449,7 @@ TEST_CASE("Point recomputation reproduces stored tasks and supplies extra histog
       }
       else
         REQUIRE(a.window.empty());
-      if (!checked_histograms && (task.labelled.label == regime::chaotic || task.labelled.label == regime::pseudohyperbolic))
+      if (!checked_histograms && task.labelled.label == regime::pseudohyperbolic && steps == cfg.labels.confirm_steps)
       {
         const auto requested_window = 2 * cfg.analysis.window_length;
         const auto out_dir = root / "extra";
@@ -427,6 +471,16 @@ TEST_CASE("Point recomputation reproduces stored tasks and supplies extra histog
         }
         REQUIRE(column<arrow::FixedSizeListArray>(extra_windows, "series")->value_length() == requested_window);
         REQUIRE(column<arrow::Int64Array>(extra_points, "n_steps")->Value(0) == steps);
+        const auto first_check = points->schema()->GetFieldIndex("min_beta2_prefix");
+        REQUIRE(first_check >= 0);
+        for (int c = first_check; c < points->num_columns(); ++c)
+        {
+          const auto &name = points->field(c)->name();
+          CAPTURE(name);
+          const auto extra_column = extra_points->GetColumnByName(name);
+          REQUIRE(extra_column);
+          REQUIRE(extra_column->Equals(points->column(c)->Slice(row, 1)));
+        }
         std::ostringstream request;
         request << "i=" << i << ",j=" << j << ",attempt=" << attempt << ",n_steps=" << steps << ",window_length=" << requested_window
                 << ",histogram_bins=50";

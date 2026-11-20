@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
 namespace
 {
@@ -74,6 +75,10 @@ TEST_CASE("Configuration parses every required field and preserves the input", "
   REQUIRE(c.labels.le_zero == 2e-3);
   REQUIRE(c.labels.beta_min == 5e-5);
   REQUIRE(c.labels.confirm_steps == 3000000);
+  REQUIRE(c.labels.area_margins == std::vector{0.0, 0.125, 0.25});
+  REQUIRE(c.labels.area_margin_decide == 0.25);
+  REQUIRE(c.labels.area_drift_min == 3);
+  REQUIRE(c.labels.beta2_fall_ratio == 0.8);
   REQUIRE(c.directory == "data/quad_test");
   REQUIRE(c.chunk_pixels == 100);
   REQUIRE(c.text == base);
@@ -107,6 +112,12 @@ TEST_CASE("Configuration rejects invalid keys types and values", "[config]")
       {"chunk_pixels = 100", "chunk_pixels = 0", "output.chunk_pixels"},
       {"n_relax = 15000", "n_relax = 9999", "n_relax must be >= 10000"},
       {"confirm_steps = 3000000", "confirm_steps = 50000", "labels.confirm_steps"},
+      {"[labels]", "[labels]\narea_margins = [-0.1, 0.25]", "labels.area_margins"},
+      {"[labels]", "[labels]\narea_margins = [0.25, 0.125]", "labels.area_margins"},
+      {"[labels]", "[labels]\narea_margin_decide = 0.5", "labels.area_margin_decide"},
+      {"[labels]", "[labels]\narea_drift_min = 0", "labels.area_drift_min"},
+      {"[labels]", "[labels]\nbeta2_fall_ratio = 0", "labels.beta2_fall_ratio"},
+      {"[labels]", "[labels]\nbeta2_fall_ratio = 1.5", "labels.beta2_fall_ratio"},
       {"n = 20", "n = 2147483649", "supported integer sizes"},
       {"n = 17", "n = 2147483649", "supported integer sizes"},
       {"attempts = 2", "attempts = 2147483649", "supported integer sizes"},
