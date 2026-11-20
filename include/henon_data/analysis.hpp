@@ -28,9 +28,10 @@ namespace henon_data
     std::int64_t segment = 1'000'000; // memory chunk of the backward pass
     // With angles on, the forward pass runs n_relax steps beyond the measurement for the backward overlap.
     // The orbit must also survive them; an escape there discards the run.
-    bool angles = true;             // backward pass: min_beta1, min_beta2
-    std::size_t histogram_bins = 0; // 0: off; used only when angles is true
-    std::int64_t window_length = 0; // 0: off; must be <= n_steps
+    bool angles = true;                    // backward pass: min_beta1, min_beta2
+    std::size_t histogram_bins = 0;        // 0: off; used only when angles is true
+    std::int64_t window_length = 0;        // 0: off; must be <= n_steps
+    std::vector<double> area_margins{0.0}; // absolute log-area margins; empty: off
   };
 
   inline std::string validate(const analysis_options &opt)
@@ -50,6 +51,8 @@ namespace henon_data
       return "window_length must be between 0 and n_steps";
     if (opt.histogram_bins != 0 && !opt.angles)
       return "histogram_bins requires angles";
+    if (std::ranges::any_of(opt.area_margins, [](double margin) { return !std::isfinite(margin) || margin < 0.; }))
+      return "area_margins must be finite and nonnegative";
     return {};
   }
 
@@ -61,15 +64,51 @@ namespace henon_data
     std::uint64_t below = 0;           // sin beta < 10^log10_lo, including 0
   };
 
+  struct area_gap
+  {
+    std::int64_t prefix = 0;
+    std::int64_t final = 0;
+
+    bool operator==(const area_gap &) const = default;
+  };
+
   struct analysis
   {
     status st;
     std::array<double, 3> lyapunov_exponents;
     std::optional<double> min_beta1, min_beta2;
     std::optional<log_histogram> beta1_histogram, beta2_histogram;
-    vec3 window_start{};       // state before the window
-    std::vector<float> window; // window[i] = z after i + 1 measurement steps
+    vec3 window_start{};             // state before the window
+    std::vector<float> window;       // window[i] = z after i + 1 measurement steps
+    std::vector<area_gap> area_gaps; // same order as analysis_options::area_margins
   };
+
+  namespace analysis_detail
+  {
+    class area_gap_tracker
+    {
+    public:
+      explicit area_gap_tracker(double margin) : margin_(margin) {}
+
+      void push(double increment, std::int64_t step)
+      {
+        adjusted_area_ += increment - margin_;
+        if (adjusted_area_ > record_)
+        {
+          longest_ = std::max(longest_, step - last_record_);
+          record_ = adjusted_area_;
+          last_record_ = step;
+        }
+      }
+
+      std::int64_t gap(std::int64_t step) const { return std::max(longest_, step - last_record_); }
+
+    private:
+      double margin_;
+      double adjusted_area_ = 0., record_ = 0.;
+      std::int64_t last_record_ = 0, longest_ = 0;
+    };
+  } // namespace analysis_detail
 
   // One orbit, one forward and one backward sweep, with single vectors (no QR):
   // forward:  e_u with apply_J (tends to E^u), n_cu with apply_JinvT (tends to the normal of E^cu);
@@ -126,11 +165,26 @@ namespace henon_data
     result.st = status::success;
     result.window_start = s;
     result.window.resize(static_cast<std::size_t>(opt.window_length));
+    result.area_gaps.resize(opt.area_margins.size());
+    std::vector<analysis_detail::area_gap_tracker> area_trackers;
+    area_trackers.reserve(opt.area_margins.size());
+    for (const double margin : opt.area_margins)
+      area_trackers.emplace_back(margin);
+    const auto prefix = opt.n_steps / 10;
+    const double log_abs_B = std::log(std::abs(m.B));
     double sum_u = 0., sum_cu = 0.;
     const auto measure = [&](const std::array<double, 2> &norms, std::int64_t g)
     {
       sum_u += std::log(norms[0]);
-      sum_cu += std::log(norms[1]);
+      const double log_norm_cu = std::log(norms[1]);
+      sum_cu += log_norm_cu;
+      const auto step = g + 1;
+      // The cofactor map on the unit normal gives the area stretch in E^cu.
+      for (auto &tracker : area_trackers)
+        tracker.push(log_abs_B + log_norm_cu, step);
+      if (step == prefix)
+        for (std::size_t i = 0; i < area_trackers.size(); ++i)
+          result.area_gaps[i].prefix = area_trackers[i].gap(step);
       if (g < opt.window_length)
         result.window[static_cast<std::size_t>(g)] = static_cast<float>(s[2]);
     };
@@ -232,7 +286,9 @@ namespace henon_data
     }
     const double le1 = sum_u / opt.n_steps;
     const double le3 = -sum_cu / opt.n_steps;
-    result.lyapunov_exponents = {le1, std::log(std::abs(m.B)) - le1 - le3, le3};
+    result.lyapunov_exponents = {le1, log_abs_B - le1 - le3, le3};
+    for (std::size_t i = 0; i < area_trackers.size(); ++i)
+      result.area_gaps[i].final = area_trackers[i].gap(opt.n_steps);
     return result;
   }
 } // namespace henon_data

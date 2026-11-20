@@ -8,9 +8,13 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <iomanip>
+#include <iterator>
 #include <numeric>
+#include <optional>
 #include <vector>
 
 namespace
@@ -187,6 +191,99 @@ TEST_CASE("Analysis without angles keeps the same exponents", "[analysis]")
   REQUIRE_FALSE(without.min_beta2.has_value());
   REQUIRE(without.lyapunov_exponents == with_angles.lyapunov_exponents);
   REQUIRE(classify(without, {}) == regime::chaotic);
+}
+
+TEST_CASE("Area record gaps count strict records and the open gap", "[analysis][area-gaps]")
+{
+  constexpr std::array increments{1., -3., 1., 1., 1., 1., -1., 2.};
+  analysis_detail::area_gap_tracker zero(0.), margin(0.5), tie(0.25);
+  for (std::int64_t k = 1; k <= std::ssize(increments); ++k)
+  {
+    zero.push(increments[k - 1], k);
+    margin.push(increments[k - 1], k);
+    tie.push(0.25, k);
+    REQUIRE(tie.gap(k) == k);
+    if (k == 4)
+      REQUIRE(zero.gap(k) == 3);
+  }
+  REQUIRE(zero.gap(8) == 5);
+  REQUIRE(margin.gap(8) == 7);
+}
+
+TEST_CASE("Analysis reproduces reference area record gaps", "[analysis][area-gaps]")
+{
+  auto opt = options(100000);
+  opt.n_transient = 100000;
+  opt.n_relax = 10000;
+  SECTION("B = 0.5")
+  {
+    const auto a = analyze(quadratic(0.1912, 0.8008, 0.5), {0.613, 0.614, 0.612}, opt);
+    REQUIRE(a.st == status::success);
+    REQUIRE(a.area_gaps.size() == 1);
+    CHECK(a.area_gaps.front().prefix == 139);
+    CHECK(a.area_gaps.front().final == 193);
+  }
+  SECTION("B = 0.7")
+  {
+    const auto a = analyze(quadratic(-0.02, 0.85, 0.7), {0.511, 0.512, 0.510}, opt);
+    REQUIRE(a.st == status::success);
+    REQUIRE(a.area_gaps.size() == 1);
+    CHECK(a.area_gaps.front().prefix == 86);
+    CHECK(a.area_gaps.front().final == 86);
+  }
+}
+
+TEST_CASE("Area gaps preserve analysis bits and respect segment boundaries", "[analysis][area-gaps]")
+{
+  SECTION("existing fields and overlapping segments")
+  {
+    const auto m = quadratic(0.05, 0.85, 0.7);
+    constexpr vec3 s{0.629, 0.630, 0.628};
+    auto opt = options(100000);
+    opt.n_transient = 100000;
+    opt.segment = 1000000;
+    opt.histogram_bins = 64;
+    opt.window_length = 4096;
+    opt.area_margins.clear();
+    const auto off = analyze(m, s, opt);
+    opt.area_margins = {0., 0.003};
+    const auto on = analyze(m, s, opt);
+    require_success(off);
+    require_success(on);
+    REQUIRE(off.area_gaps.empty());
+    REQUIRE(on.area_gaps.size() == opt.area_margins.size());
+    const auto double_bits = [](double x) { return std::bit_cast<std::uint64_t>(x); };
+    const auto float_bits = [](float x) { return std::bit_cast<std::uint32_t>(x); };
+    REQUIRE(std::ranges::equal(off.lyapunov_exponents, on.lyapunov_exponents, {}, double_bits, double_bits));
+    REQUIRE(double_bits(*off.min_beta1) == double_bits(*on.min_beta1));
+    REQUIRE(double_bits(*off.min_beta2) == double_bits(*on.min_beta2));
+    REQUIRE(std::ranges::equal(off.window_start, on.window_start, {}, double_bits, double_bits));
+    REQUIRE(std::ranges::equal(off.window, on.window, {}, float_bits, float_bits));
+    const auto check_histograms = [&](const std::optional<log_histogram> &a, const std::optional<log_histogram> &b)
+    {
+      REQUIRE(a.has_value());
+      REQUIRE(b.has_value());
+      REQUIRE(double_bits(a->log10_lo) == double_bits(b->log10_lo));
+      REQUIRE(double_bits(a->log10_hi) == double_bits(b->log10_hi));
+      REQUIRE(a->counts == b->counts);
+      REQUIRE(a->below == b->below);
+    };
+    check_histograms(off.beta1_histogram, on.beta1_histogram);
+    check_histograms(off.beta2_histogram, on.beta2_histogram);
+
+    // Put a segment boundary before the prefix so overlap steps can affect the checkpoint if counted.
+    opt.segment = 7000;
+    const auto split = analyze(m, s, opt);
+    REQUIRE(split.st == status::success);
+    REQUIRE(split.area_gaps == on.area_gaps);
+  }
+  SECTION("prefix with no records")
+  {
+    // At the origin this map has ||J^-T|| = 1/B, so no area increment can make a record.
+    const auto a = analyze(quadratic(0., 0., 0.125), {}, options(19));
+    REQUIRE(a.st == status::success);
+    REQUIRE(a.area_gaps == std::vector{area_gap{1, 19}});
+  }
 }
 
 TEST_CASE("Escaped analysis returns NaNs and no partial results", "[analysis]")
