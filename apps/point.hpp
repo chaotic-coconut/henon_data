@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -37,16 +38,24 @@ namespace henon_data
     if (window_length > int32_max || histogram_bins > static_cast<std::size_t>(int32_max))
       throw std::runtime_error("window_length or histogram_bins exceeds supported output dimensions");
     const auto task = make_task(cfg, i, j, attempt);
-    const auto horizon = label_detail::label_horizon(cfg.analysis.n_steps, cfg.labels);
+    const auto initial_steps = cfg.analysis.n_steps;
+    const auto horizon = label_detail::label_horizon(initial_steps, cfg.labels);
+    const bool confirm_at_horizon = n_steps == horizon && horizon > initial_steps;
+    const bool needs_pilot_for_margins =
+        n_steps > initial_steps && std::ranges::any_of(cfg.labels.area_margins, [](double fraction) { return fraction > 0.; });
+    bool decides_label = n_steps == horizon && horizon == initial_steps && cfg.analysis.angles;
     std::optional<double> initial_mean;
-    if (n_steps > cfg.analysis.n_steps)
+    if (confirm_at_horizon || needs_pilot_for_margins)
     {
       auto initial_opt = cfg.analysis;
       initial_opt.window_length = 0;
       initial_opt.histogram_bins = 0;
-      const auto initial = label_detail::run_analysis(task.m, task.s0, std::move(initial_opt), cfg.labels, horizon);
+      const auto initial = label_detail::run_analysis(task.m, task.s0, std::move(initial_opt), cfg.labels, false);
       if (label_detail::confirmation_candidate(initial.label))
+      {
+        decides_label = confirm_at_horizon;
         initial_mean = label_detail::mean_area(initial.result);
+      }
     }
     return {static_cast<std::int32_t>(i),
             static_cast<std::int32_t>(j),
@@ -55,7 +64,7 @@ namespace henon_data
             task.y,
             task.seed,
             task.s0,
-            label_detail::run_analysis(task.m, task.s0, std::move(opt), cfg.labels, horizon, initial_mean)};
+            label_detail::run_analysis(task.m, task.s0, std::move(opt), cfg.labels, decides_label, initial_mean)};
   }
   inline void write_point(const std::filesystem::path &run_dir, std::int64_t i, std::int64_t j, std::int64_t attempt, std::int64_t n_steps,
                           std::int64_t window_length, std::size_t histogram_bins, const std::filesystem::path &out_dir,

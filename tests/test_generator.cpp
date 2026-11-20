@@ -16,6 +16,7 @@
 #include <format>
 #include <numeric>
 #include <sstream>
+#include <string_view>
 #include <system_error>
 
 namespace
@@ -500,7 +501,8 @@ TEST_CASE("Point recomputation reproduces stored tasks and supplies extra histog
   REQUIRE(checked_rows == 8);
   REQUIRE(checked_histograms);
 
-  const auto horizon_config = [](const std::filesystem::path &directory, std::int64_t n_steps, std::int64_t confirm_steps)
+  const auto horizon_config = [](const std::filesystem::path &directory, std::int64_t n_steps, std::int64_t confirm_steps,
+                                 bool angles = true, std::string_view margins = "0")
   {
     return parse_config(std::format(R"([map]
 family = "quadratic"
@@ -515,23 +517,24 @@ n_transient = 100000
 n_relax = 10000
 n_steps = {}
 segment = 1000000
-angles = true
+angles = {}
 histogram_bins = 0
 window_length = 64
 [labels]
 le_zero = 1e-3
 beta_min = 1e-4
 confirm_steps = {}
-area_margins = [0]
+area_margins = [{}]
 area_margin_decide = 0
 beta2_fall_ratio = 1
 [output]
 directory = "{}"
 chunk_pixels = 4
 )",
-                                    n_steps, confirm_steps, directory.generic_string()));
+                                    n_steps, angles, confirm_steps, margins, directory.generic_string()));
   };
-  const auto direct_cfg = horizon_config(root / "direct", 1000000, 0);
+  const auto direct_dir = root / "direct";
+  const auto direct_cfg = horizon_config(direct_dir, 1000000, 0);
   const auto input = make_task(direct_cfg, 0, 0, 0);
   const auto direct = label_orbit(input.m, input.s0, direct_cfg.analysis, direct_cfg.labels);
   REQUIRE(direct.label == regime::pseudohyperbolic);
@@ -552,16 +555,71 @@ chunk_pixels = 4
   const auto confirmed_dir = root / "confirmed";
   const auto confirmed_cfg = horizon_config(confirmed_dir, 100000, 1000000);
   REQUIRE(run(confirmed_cfg, build, progress).chunks_computed == 1);
-  const auto partial_dir = root / "partial-point";
-  write_point(confirmed_dir, 0, 0, 0, 500000, 64, 0, partial_dir, build, progress);
-  const auto partial = read_table(partial_dir / "points.parquet");
-  REQUIRE(partial->num_rows() == 1);
-  REQUIRE(column<arrow::UInt8Array>(partial, "regime")->Value(0) == std::to_underlying(regime::pseudohyperbolic));
-  CHECK(column<arrow::BooleanArray>(partial, "beta2_unresolved")->IsNull(0));
-  CHECK(column<arrow::BooleanArray>(partial, "area_drift")->IsNull(0));
-  CHECK(column<arrow::DoubleArray>(partial, "min_beta2_prefix")->IsValid(0));
-  CHECK(column<arrow::Int64Array>(partial, "area_gap_prefix_0")->IsValid(0));
-  CHECK(column<arrow::Int64Array>(partial, "area_gap_final_0")->IsValid(0));
+  const auto read_point = [&](const std::filesystem::path &run_dir, std::int64_t steps, const std::filesystem::path &out_dir)
+  {
+    write_point(run_dir, 0, 0, 0, steps, 64, 0, out_dir, build, progress);
+    const auto points = read_table(out_dir / "points.parquet");
+    REQUIRE(points->num_rows() == 1);
+    REQUIRE(column<arrow::UInt8Array>(points, "regime")->Value(0) == std::to_underlying(regime::pseudohyperbolic));
+    CHECK(column<arrow::DoubleArray>(points, "min_beta2_prefix")->IsValid(0));
+    CHECK(column<arrow::Int64Array>(points, "area_gap_prefix_0")->IsValid(0));
+    CHECK(column<arrow::Int64Array>(points, "area_gap_final_0")->IsValid(0));
+    return points;
+  };
+  REQUIRE(run(direct_cfg, build, progress).chunks_computed == 1);
+  const auto direct_point = read_point(direct_dir, 1000000, root / "direct-point");
+  const auto direct_beta2_unresolved = column<arrow::BooleanArray>(direct_point, "beta2_unresolved");
+  const auto direct_area_drift = column<arrow::BooleanArray>(direct_point, "area_drift");
+  REQUIRE(direct_beta2_unresolved->IsValid(0));
+  CHECK(direct_beta2_unresolved->Value(0));
+  REQUIRE(direct_area_drift->IsValid(0));
+  CHECK_FALSE(direct_area_drift->Value(0));
+  const auto stored_direct = read_table(direct_dir / "points/part-00000.parquet")->Slice(0, 1);
+  CHECK(direct_point->Equals(*stored_direct, false, arrow::EqualOptions::Defaults().nans_equal(true)));
+
+  const auto require_null_flags = [](const auto &points)
+  {
+    CHECK(column<arrow::BooleanArray>(points, "beta2_unresolved")->IsNull(0));
+    CHECK(column<arrow::BooleanArray>(points, "area_drift")->IsNull(0));
+  };
+  require_null_flags(read_point(confirmed_dir, 500000, root / "partial-point"));
+
+  const auto positive_dir = root / "positive-margin";
+  const auto positive_cfg = horizon_config(positive_dir, 100000, 1000000, true, "0, 0.25");
+  REQUIRE(run(positive_cfg, build, progress).chunks_computed == 1);
+  const auto positive_partial = read_point(positive_dir, 500000, root / "positive-partial-point");
+  require_null_flags(positive_partial);
+  const auto positive_input = make_task(positive_cfg, 0, 0, 0);
+  const auto pilot = analyze(positive_input.m, positive_input.s0, positive_cfg.analysis);
+  const auto eps = column<arrow::DoubleArray>(positive_partial, "area_eps_1");
+  REQUIRE(eps->IsValid(0));
+  CHECK(eps->Value(0) == 0.25 * (pilot.lyapunov_exponents[0] + pilot.lyapunov_exponents[1]));
+  CHECK(column<arrow::Int64Array>(positive_partial, "area_gap_prefix_1")->IsValid(0));
+  CHECK(column<arrow::Int64Array>(positive_partial, "area_gap_final_1")->IsValid(0));
+
+  const auto stored_confirmation = read_table(confirmed_dir / "points/part-00000.parquet");
+  const auto replay = read_point(confirmed_dir, 1000000, root / "confirmed-point");
+  for (const auto name : {"beta2_unresolved", "area_drift"})
+  {
+    CAPTURE(name);
+    const auto expected = column<arrow::BooleanArray>(stored_confirmation, name);
+    const auto actual = column<arrow::BooleanArray>(replay, name);
+    REQUIRE(expected->IsValid(0));
+    REQUIRE(actual->IsValid(0));
+    CHECK(actual->Value(0) == expected->Value(0));
+  }
+
+  for (const bool confirmation_on : {true, false})
+  {
+    CAPTURE(confirmation_on);
+    const auto no_angles_dir = root / (confirmation_on ? "no-angles-confirmation" : "no-angles-direct");
+    const auto no_angles_cfg = horizon_config(no_angles_dir, confirmation_on ? 100000 : 1000000, confirmation_on ? 1000000 : 0, false);
+    REQUIRE(run(no_angles_cfg, build, progress).chunks_computed == 1);
+    const auto stored = read_table(no_angles_dir / "points/part-00000.parquet");
+    CHECK(column<arrow::Int64Array>(stored, "n_steps")->Value(0) == no_angles_cfg.analysis.n_steps);
+    CHECK(column<arrow::UInt8Array>(stored, "regime")->Value(0) == std::to_underlying(regime::chaotic));
+    require_null_flags(read_point(no_angles_dir, 1000000, no_angles_dir / "point"));
+  }
 }
 
 TEST_CASE("Points Parquet preserves both flag values and nulls", "[generator]")

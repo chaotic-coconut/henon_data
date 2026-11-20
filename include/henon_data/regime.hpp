@@ -96,7 +96,7 @@ namespace henon_data
 
     inline double mean_area(const analysis &a) { return a.lyapunov_exponents[0] + a.lyapunov_exponents[1]; }
 
-    inline labelled_orbit run_analysis(const henon_map &m, vec3 s, analysis_options opt, const label_options &lab, std::int64_t horizon,
+    inline labelled_orbit run_analysis(const henon_map &m, vec3 s, analysis_options opt, const label_options &lab, bool decides_label,
                                        std::optional<double> initial_mean = std::nullopt)
     {
       std::vector<std::optional<area_measurement>> area_checks;
@@ -135,7 +135,7 @@ namespace henon_data
           area->gap = *gap++;
 
       labelled_orbit labelled{std::move(result), label, opt.n_steps, std::move(area_checks)};
-      if (opt.n_steps == horizon && label == regime::pseudohyperbolic)
+      if (decides_label && label == regime::pseudohyperbolic)
       {
         const auto &a = labelled.result;
         if (a.min_beta2 && a.min_beta2_prefix)
@@ -156,11 +156,11 @@ namespace henon_data
   inline labelled_orbit label_orbit(const henon_map &m, vec3 s, analysis_options opt, const label_options &lab)
   {
     const auto horizon = label_detail::label_horizon(opt.n_steps, lab);
-    auto initial = label_detail::run_analysis(m, s, opt, lab, horizon);
+    auto initial = label_detail::run_analysis(m, s, opt, lab, horizon == opt.n_steps);
     if (label_detail::confirmation_candidate(initial.label) && horizon > opt.n_steps)
     {
       opt.n_steps = horizon;
-      return label_detail::run_analysis(m, s, std::move(opt), lab, horizon, label_detail::mean_area(initial.result));
+      return label_detail::run_analysis(m, s, std::move(opt), lab, true, label_detail::mean_area(initial.result));
     }
     return initial;
   }
