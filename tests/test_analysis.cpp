@@ -217,6 +217,7 @@ TEST_CASE("Analysis reproduces reference area record gaps", "[analysis][area-gap
   opt.n_relax = 10000;
   SECTION("B = 0.5")
   {
+    opt.area_margins = {0.0};
     const auto a = analyze(quadratic(0.1912, 0.8008, 0.5), {0.613, 0.614, 0.612}, opt);
     REQUIRE(a.st == status::success);
     REQUIRE(a.area_gaps.size() == 1);
@@ -225,11 +226,24 @@ TEST_CASE("Analysis reproduces reference area record gaps", "[analysis][area-gap
   }
   SECTION("B = 0.7")
   {
-    const auto a = analyze(quadratic(-0.02, 0.85, 0.7), {0.511, 0.512, 0.510}, opt);
+    const auto m = quadratic(-0.02, 0.85, 0.7);
+    constexpr vec3 s{0.511, 0.512, 0.510};
+    opt.area_margins = {0.0, 0.003};
+    const auto a = analyze(m, s, opt);
     REQUIRE(a.st == status::success);
-    REQUIRE(a.area_gaps.size() == 1);
-    CHECK(a.area_gaps.front().prefix == 86);
-    CHECK(a.area_gaps.front().final == 86);
+    REQUIRE(a.area_gaps.size() == 2);
+    CHECK(a.area_gaps[0].prefix == 86);
+    CHECK(a.area_gaps[0].final == 86);
+    CHECK(a.area_gaps[1].prefix == 88);
+    CHECK(a.area_gaps[1].final == 90);
+
+    // Exact summation of the same increments puts a near-tie below the current record.
+    opt.area_margins = {0.0015784496482691293};
+    const auto near_tie = analyze(m, s, opt);
+    REQUIRE(near_tie.st == status::success);
+    REQUIRE(near_tie.area_gaps.size() == 1);
+    CHECK(near_tie.area_gaps.front().prefix == 86);
+    CHECK(near_tie.area_gaps.front().final == 88);
   }
 }
 
@@ -244,7 +258,7 @@ TEST_CASE("Area gaps preserve analysis bits and respect segment boundaries", "[a
     opt.segment = 1000000;
     opt.histogram_bins = 64;
     opt.window_length = 4096;
-    opt.area_margins.clear();
+    REQUIRE(opt.area_margins.empty());
     const auto off = analyze(m, s, opt);
     opt.area_margins = {0., 0.003};
     const auto on = analyze(m, s, opt);
@@ -280,7 +294,9 @@ TEST_CASE("Area gaps preserve analysis bits and respect segment boundaries", "[a
   SECTION("prefix with no records")
   {
     // At the origin this map has ||J^-T|| = 1/B, so no area increment can make a record.
-    const auto a = analyze(quadratic(0., 0., 0.125), {}, options(19));
+    auto opt = options(19);
+    opt.area_margins = {0.0};
+    const auto a = analyze(quadratic(0., 0., 0.125), {}, opt);
     REQUIRE(a.st == status::success);
     REQUIRE(a.area_gaps == std::vector{area_gap{1, 19}});
   }

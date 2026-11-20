@@ -28,10 +28,10 @@ namespace henon_data
     std::int64_t segment = 1'000'000; // memory chunk of the backward pass
     // With angles on, the forward pass runs n_relax steps beyond the measurement for the backward overlap.
     // The orbit must also survive them; an escape there discards the run.
-    bool angles = true;                    // backward pass: min_beta1, min_beta2
-    std::size_t histogram_bins = 0;        // 0: off; used only when angles is true
-    std::int64_t window_length = 0;        // 0: off; must be <= n_steps
-    std::vector<double> area_margins{0.0}; // absolute log-area margins; empty: off
+    bool angles = true;               // backward pass: min_beta1, min_beta2
+    std::size_t histogram_bins = 0;   // 0: off; used only when angles is true
+    std::int64_t window_length = 0;   // 0: off; must be <= n_steps
+    std::vector<double> area_margins; // absolute log-area margins; empty: off
   };
 
   inline std::string validate(const analysis_options &opt)
@@ -92,11 +92,12 @@ namespace henon_data
 
       void push(double increment, std::int64_t step)
       {
-        adjusted_area_ += increment - margin_;
-        if (adjusted_area_ > record_)
+        distance_from_record_ += increment - margin_;
+        if (distance_from_record_ > 0.)
         {
           longest_ = std::max(longest_, step - last_record_);
-          record_ = adjusted_area_;
+          // Keep rounding error local to the gap instead of accumulating it over the whole run.
+          distance_from_record_ = 0.;
           last_record_ = step;
         }
       }
@@ -105,7 +106,7 @@ namespace henon_data
 
     private:
       double margin_;
-      double adjusted_area_ = 0., record_ = 0.;
+      double distance_from_record_ = 0.;
       std::int64_t last_record_ = 0, longest_ = 0;
     };
   } // namespace analysis_detail
