@@ -92,15 +92,17 @@ namespace henon_data
   {
     inline bool confirmation_candidate(regime label) { return label == regime::pseudohyperbolic || label == regime::hyperbolic; }
 
+    inline std::int64_t label_horizon(std::int64_t n_steps, const label_options &lab) { return std::max(n_steps, lab.confirm_steps); }
+
     inline double mean_area(const analysis &a) { return a.lyapunov_exponents[0] + a.lyapunov_exponents[1]; }
 
-    inline labelled_orbit run_analysis(const henon_map &m, vec3 s, analysis_options opt, const label_options &lab,
+    inline labelled_orbit run_analysis(const henon_map &m, vec3 s, analysis_options opt, const label_options &lab, std::int64_t horizon,
                                        std::optional<double> initial_mean = std::nullopt)
     {
       std::vector<std::optional<area_measurement>> area_checks;
+      opt.area_margins.clear();
       if (initial_mean)
       {
-        opt.area_margins.clear();
         opt.area_margins.reserve(lab.area_margins.size());
         area_checks.resize(lab.area_margins.size());
         for (std::size_t i = 0; i < lab.area_margins.size(); ++i)
@@ -116,11 +118,10 @@ namespace henon_data
           }
         }
       }
-      else
+      else if (!lab.area_margins.empty() && lab.area_margins.front() == 0.)
       {
         opt.area_margins = {0.};
-        if (!lab.area_margins.empty() && lab.area_margins.front() == 0.)
-          area_checks.emplace_back(area_measurement{0.});
+        area_checks.emplace_back(area_measurement{0.});
       }
 
       auto result = analyze(m, s, opt);
@@ -134,15 +135,16 @@ namespace henon_data
           area->gap = *gap++;
 
       labelled_orbit labelled{std::move(result), label, opt.n_steps, std::move(area_checks)};
-      if (initial_mean && label == regime::pseudohyperbolic)
+      if (opt.n_steps == horizon && label == regime::pseudohyperbolic)
       {
         const auto &a = labelled.result;
         if (a.min_beta2 && a.min_beta2_prefix)
           labelled.beta2_unresolved = std::sin(*a.min_beta2) < lab.beta2_fall_ratio * std::sin(*a.min_beta2_prefix);
         const auto deciding = std::ranges::find(lab.area_margins, lab.area_margin_decide);
-        if (deciding != lab.area_margins.end())
+        const auto index = static_cast<std::size_t>(deciding - lab.area_margins.begin());
+        if (index < labelled.area_checks.size())
         {
-          const auto &area = labelled.area_checks[static_cast<std::size_t>(deciding - lab.area_margins.begin())];
+          const auto &area = labelled.area_checks[index];
           if (area)
             labelled.area_drift = area->gap.final - area->gap.prefix >= lab.area_drift_min;
         }
@@ -153,11 +155,12 @@ namespace henon_data
 
   inline labelled_orbit label_orbit(const henon_map &m, vec3 s, analysis_options opt, const label_options &lab)
   {
-    auto initial = label_detail::run_analysis(m, s, opt, lab);
-    if (label_detail::confirmation_candidate(initial.label) && lab.confirm_steps > opt.n_steps)
+    const auto horizon = label_detail::label_horizon(opt.n_steps, lab);
+    auto initial = label_detail::run_analysis(m, s, opt, lab, horizon);
+    if (label_detail::confirmation_candidate(initial.label) && horizon > opt.n_steps)
     {
-      opt.n_steps = lab.confirm_steps;
-      return label_detail::run_analysis(m, s, std::move(opt), lab, label_detail::mean_area(initial.result));
+      opt.n_steps = horizon;
+      return label_detail::run_analysis(m, s, std::move(opt), lab, horizon, label_detail::mean_area(initial.result));
     }
     return initial;
   }

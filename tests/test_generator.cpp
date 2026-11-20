@@ -499,6 +499,100 @@ TEST_CASE("Point recomputation reproduces stored tasks and supplies extra histog
   }
   REQUIRE(checked_rows == 8);
   REQUIRE(checked_histograms);
+
+  const auto horizon_config = [](const std::filesystem::path &directory, std::int64_t n_steps, std::int64_t confirm_steps)
+  {
+    return parse_config(std::format(R"([map]
+family = "quadratic"
+B = 0.7
+[grid]
+x = {{ name = "M1", min = -0.02, max = -0.01, n = 2 }}
+y = {{ name = "M2", min = 0.85, max = 0.86, n = 2 }}
+attempts = 1
+delta = 0.01
+[analysis]
+n_transient = 100000
+n_relax = 10000
+n_steps = {}
+segment = 1000000
+angles = true
+histogram_bins = 0
+window_length = 64
+[labels]
+le_zero = 1e-3
+beta_min = 1e-4
+confirm_steps = {}
+area_margins = [0]
+area_margin_decide = 0
+beta2_fall_ratio = 1
+[output]
+directory = "{}"
+chunk_pixels = 4
+)",
+                                    n_steps, confirm_steps, directory.generic_string()));
+  };
+  const auto direct_cfg = horizon_config(root / "direct", 1000000, 0);
+  const auto input = make_task(direct_cfg, 0, 0, 0);
+  const auto direct = label_orbit(input.m, input.s0, direct_cfg.analysis, direct_cfg.labels);
+  REQUIRE(direct.label == regime::pseudohyperbolic);
+  REQUIRE(direct.area_checks.size() == 1);
+  REQUIRE(direct.area_checks.front().has_value());
+  CHECK(direct.area_checks.front()->gap == area_gap{86, 86});
+  CHECK(direct.beta2_unresolved == true);
+  CHECK(direct.area_drift == false);
+
+  auto positive_only = direct_cfg.labels;
+  positive_only.area_margins = {0.125};
+  positive_only.area_margin_decide = 0.125;
+  const auto no_zero = label_orbit(input.m, input.s0, direct_cfg.analysis, positive_only);
+  CHECK(no_zero.result.area_gaps.empty());
+  CHECK(no_zero.beta2_unresolved == true);
+  CHECK_FALSE(no_zero.area_drift.has_value());
+
+  const auto confirmed_dir = root / "confirmed";
+  const auto confirmed_cfg = horizon_config(confirmed_dir, 100000, 1000000);
+  REQUIRE(run(confirmed_cfg, build, progress).chunks_computed == 1);
+  const auto partial_dir = root / "partial-point";
+  write_point(confirmed_dir, 0, 0, 0, 500000, 64, 0, partial_dir, build, progress);
+  const auto partial = read_table(partial_dir / "points.parquet");
+  REQUIRE(partial->num_rows() == 1);
+  REQUIRE(column<arrow::UInt8Array>(partial, "regime")->Value(0) == std::to_underlying(regime::pseudohyperbolic));
+  CHECK(column<arrow::BooleanArray>(partial, "beta2_unresolved")->IsNull(0));
+  CHECK(column<arrow::BooleanArray>(partial, "area_drift")->IsNull(0));
+  CHECK(column<arrow::DoubleArray>(partial, "min_beta2_prefix")->IsValid(0));
+  CHECK(column<arrow::Int64Array>(partial, "area_gap_prefix_0")->IsValid(0));
+  CHECK(column<arrow::Int64Array>(partial, "area_gap_final_0")->IsValid(0));
+}
+
+TEST_CASE("Points Parquet preserves both flag values and nulls", "[generator]")
+{
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("henon-point-flags-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  REQUIRE(std::filesystem::create_directory(root));
+  const temporary_directory cleanup{root};
+  const auto cfg = parse_config(small_config(root));
+  std::array<output_detail::task_result, 3> rows{};
+  rows[0].labelled.beta2_unresolved = true;
+  rows[0].labelled.area_drift = false;
+  rows[1].labelled.beta2_unresolved = false;
+  rows[1].labelled.area_drift = true;
+  const auto path = root / "points.parquet";
+  const auto metadata = make_metadata(cfg, {"test", "test", "Release"});
+  output_detail::write_file(path, *output_detail::points_batch(cfg, rows, metadata), false);
+  const auto points = read_table(path);
+  REQUIRE(points->num_rows() == 3);
+  const auto check = [&](const std::string &name, bool first)
+  {
+    CAPTURE(name);
+    const auto flags = column<arrow::BooleanArray>(points, name);
+    REQUIRE(flags->IsValid(0));
+    REQUIRE(flags->IsValid(1));
+    CHECK(flags->Value(0) == first);
+    CHECK(flags->Value(1) == !first);
+    CHECK(flags->IsNull(2));
+  };
+  check("beta2_unresolved", true);
+  check("area_drift", false);
 }
 
 TEST_CASE("Point recomputation rejects invalid indices and analysis options", "[generator]")
