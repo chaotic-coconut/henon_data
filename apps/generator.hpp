@@ -78,8 +78,10 @@ namespace henon_data
       std::format_to(std::back_inserter(margins), "{}", fraction);
     }
     margins += ']';
-    const auto ph_checks = std::format(R"({{"area_margins":{},"area_margin_decide":{},"area_drift_min":{},"beta2_fall_ratio":{}}})",
-                                       margins, lab.area_margin_decide, lab.area_drift_min, lab.beta2_fall_ratio);
+    const auto ph_checks =
+        std::format(R"({{"area_margins":{},"area_margin_decide":{},"area_drift_min":{},"beta2_fall_ratio":{},)"
+                    R"("sv_gap_window":{}}})",
+                    margins, lab.area_margin_decide, lab.area_drift_min, lab.beta2_fall_ratio, cfg.analysis.sv_gap_window);
     return arrow::key_value_metadata({"config_toml", "git_hash", "compiler", "build_type", "regime_names", "status_names", "ph_checks"},
                                      {cfg.text, build.git_hash, build.compiler, build.build_type,
                                       "0:escaped,1:regular,2:chaotic,3:pseudohyperbolic,4:hyperbolic", "0:success,1:escaped", ph_checks});

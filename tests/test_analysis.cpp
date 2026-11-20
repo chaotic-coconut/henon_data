@@ -16,6 +16,7 @@
 #include <iterator>
 #include <numeric>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace
@@ -59,6 +60,30 @@ namespace
       component /= norm;
     return norm;
   }
+
+  std::array<double, 3> reference_eigenvalues(jac j, double B)
+  {
+    const auto polynomial = [&](double x) { return ((x - j.d) * x - j.c) * x - B; };
+    const auto root = [&](double lower, double upper)
+    {
+      const bool lower_sign = std::signbit(polynomial(lower));
+      REQUIRE(lower_sign != std::signbit(polynomial(upper)));
+      for (int i = 0; i < 60; ++i)
+      {
+        const double middle = std::midpoint(lower, upper);
+        if (std::signbit(polynomial(middle)) == lower_sign)
+          lower = middle;
+        else
+          upper = middle;
+      }
+      return std::midpoint(lower, upper);
+    };
+    std::array eigenvalues{root(-1.3, -1.2), root(-0.7, -0.6), root(0.8, 0.9)};
+    std::ranges::sort(eigenvalues, [](double a, double b) { return std::abs(a) > std::abs(b); });
+    return eigenvalues;
+  }
+
+  constexpr vec3 sv_gap_start{0.50868762406327306, 0.51004019527364208, 0.50989585182494557};
 } // namespace
 
 TEST_CASE("Analysis single-vector exponents agree with QR", "[analysis]")
@@ -199,23 +224,7 @@ TEST_CASE("Fixed-point area rate equals the expansion of the leading eigenspace"
     REQUIRE_THAT(next[i], Catch::Matchers::WithinAbs(fixed[i], 1e-15));
 
   const auto j = m.jacobian(fixed);
-  const auto polynomial = [&](double x) { return ((x - j.d) * x - j.c) * x - m.B; };
-  const auto root = [&](double lower, double upper)
-  {
-    const bool lower_sign = std::signbit(polynomial(lower));
-    REQUIRE(lower_sign != std::signbit(polynomial(upper)));
-    for (int i = 0; i < 60; ++i)
-    {
-      const double middle = std::midpoint(lower, upper);
-      if (std::signbit(polynomial(middle)) == lower_sign)
-        lower = middle;
-      else
-        upper = middle;
-    }
-    return std::midpoint(lower, upper);
-  };
-  // The disjoint brackets are in descending order of eigenvalue modulus.
-  const double mu1 = root(-1.3, -1.2), mu2 = root(0.8, 0.9), mu3 = root(-0.7, -0.6);
+  const auto [mu1, mu2, mu3] = reference_eigenvalues(j, m.B);
   REQUIRE_THAT(std::abs(mu1 * mu2 * mu3), Catch::Matchers::WithinAbs(std::abs(m.B), 1e-12));
   const double expected = std::log(std::abs(mu1)) + std::log(std::abs(mu2));
   const double log_abs_B = std::log(std::abs(m.B));
@@ -231,6 +240,78 @@ TEST_CASE("Fixed-point area rate equals the expansion of the leading eigenspace"
     const double area = log_abs_B + std::log(normalize_in_place(normal));
     CHECK_THAT(area, Catch::Matchers::WithinAbs(expected, 1e-12));
   }
+}
+
+TEST_CASE("Fixed-point window singular logs include the eigenvector corrections", "[analysis][sv-gap]")
+{
+  const auto &m = maps[0];
+  const double kappa = m.B + m.M2 - 1.;
+  const double z = (kappa + std::sqrt(kappa * kappa + 4. * m.M1)) / 2.;
+  const jac j{m.M2, -2. * z};
+  const auto [mu1, mu2, mu3] = reference_eigenvalues(j, m.B);
+  const auto log_cosine = [&](double mu)
+  {
+    const vec3 v{1., mu, mu * mu};
+    const vec3 w{m.B / mu, mu - j.d, 1.};
+    return std::log(std::abs(dot(w, v)) / (std::sqrt(dot(w, w)) * std::sqrt(dot(v, v))));
+  };
+  const double log_cos1 = log_cosine(mu1), log_cos3 = log_cosine(mu3);
+  constexpr int length = 1000;
+  const std::array expected{length * std::log(std::abs(mu1)) - log_cos1, length * std::log(std::abs(mu2)) + log_cos1 - log_cos3,
+                            length * std::log(std::abs(mu3)) + log_cos3};
+  analysis_detail::window_gap gap(m.B);
+  for (int k = 0; k < length; ++k)
+    gap.push(j.c, j.d);
+  const auto actual = gap.log_singular_values();
+  for (std::size_t i = 0; i < expected.size(); ++i)
+  {
+    CAPTURE(i);
+    CHECK_THAT(actual[i], Catch::Matchers::WithinAbs(expected[i], 1e-9));
+  }
+}
+
+TEST_CASE("Analysis reproduces reference singular-value gaps", "[analysis][sv-gap]")
+{
+  auto opt = options(100000);
+  opt.n_transient = 100000;
+  opt.n_relax = 10000;
+  for (const auto [length, expected] : std::array{std::pair{10, 2.60256}, std::pair{30, 8.52056}, std::pair{50, 14.8173}})
+  {
+    CAPTURE(length);
+    opt.sv_gap_window = length;
+    const auto a = analyze(maps[0], sv_gap_start, opt);
+    REQUIRE(a.st == status::success);
+    REQUIRE(a.sv_gap_min_final.has_value());
+    CHECK_THAT(*a.sv_gap_min_final, Catch::Matchers::WithinAbs(expected, 1e-4));
+  }
+}
+
+TEST_CASE("Aligned products satisfy the inverse-transpose identity on an orbit", "[analysis][sv-gap]")
+{
+  const auto &m = maps[0];
+  auto s = sv_gap_start;
+  for (int k = 0; k < 100000 + 10000; ++k)
+    s = m.step(s);
+  analysis_detail::window_gap gap(m.B);
+  for (int k = 0; k < 10; ++k)
+  {
+    const auto j = m.jacobian(s);
+    gap.push(j.c, j.d);
+    s = m.step(s);
+  }
+  const auto &p = gap.p();
+  const auto &q = gap.q();
+  double max_error = 0.;
+  for (std::size_t i = 0; i < 3; ++i)
+    for (std::size_t j = 0; j < 3; ++j)
+    {
+      double element = 0.;
+      for (std::size_t k = 0; k < 3; ++k)
+        element += std::scalbn(p.value[k][i], static_cast<int>(p.exponent)) * std::scalbn(q.value[k][j], static_cast<int>(q.exponent));
+      REQUIRE(std::isfinite(element));
+      max_error = std::max(max_error, std::abs(element - (i == j ? 1. : 0.)));
+    }
+  CHECK(max_error <= 1e-11);
 }
 
 TEST_CASE("Area, line stretch, and angle recover the determinant along an orbit", "[analysis][theory]")
@@ -405,20 +486,10 @@ TEST_CASE("Area gaps preserve analysis bits and respect segment boundaries", "[a
     const auto off = analyze(m, s, opt);
     opt.area_margins = {0., 0.003};
     const auto on = analyze(m, s, opt);
-    require_success(off);
-    require_success(on);
     REQUIRE(off.area_gaps.empty());
     REQUIRE(on.area_gaps.size() == opt.area_margins.size());
     const auto double_bits = [](double x) { return std::bit_cast<std::uint64_t>(x); };
     const auto float_bits = [](float x) { return std::bit_cast<std::uint32_t>(x); };
-    REQUIRE(std::ranges::equal(off.lyapunov_exponents, on.lyapunov_exponents, {}, double_bits, double_bits));
-    REQUIRE(double_bits(*off.min_beta1) == double_bits(*on.min_beta1));
-    REQUIRE(double_bits(*off.min_beta2) == double_bits(*on.min_beta2));
-    REQUIRE(off.min_beta2_prefix.has_value());
-    REQUIRE(on.min_beta2_prefix.has_value());
-    REQUIRE(double_bits(*off.min_beta2_prefix) == double_bits(*on.min_beta2_prefix));
-    REQUIRE(std::ranges::equal(off.window_start, on.window_start, {}, double_bits, double_bits));
-    REQUIRE(std::ranges::equal(off.window, on.window, {}, float_bits, float_bits));
     const auto check_histograms = [&](const std::optional<log_histogram> &a, const std::optional<log_histogram> &b)
     {
       REQUIRE(a.has_value());
@@ -428,14 +499,43 @@ TEST_CASE("Area gaps preserve analysis bits and respect segment boundaries", "[a
       REQUIRE(a->counts == b->counts);
       REQUIRE(a->below == b->below);
     };
-    check_histograms(off.beta1_histogram, on.beta1_histogram);
-    check_histograms(off.beta2_histogram, on.beta2_histogram);
+    const auto check_bits = [&](const analysis &a, const analysis &b)
+    {
+      require_success(a);
+      require_success(b);
+      REQUIRE(std::ranges::equal(a.lyapunov_exponents, b.lyapunov_exponents, {}, double_bits, double_bits));
+      REQUIRE(double_bits(*a.min_beta1) == double_bits(*b.min_beta1));
+      REQUIRE(double_bits(*a.min_beta2) == double_bits(*b.min_beta2));
+      REQUIRE(a.min_beta2_prefix.has_value());
+      REQUIRE(b.min_beta2_prefix.has_value());
+      REQUIRE(double_bits(*a.min_beta2_prefix) == double_bits(*b.min_beta2_prefix));
+      REQUIRE(std::ranges::equal(a.window_start, b.window_start, {}, double_bits, double_bits));
+      REQUIRE(std::ranges::equal(a.window, b.window, {}, float_bits, float_bits));
+      check_histograms(a.beta1_histogram, b.beta1_histogram);
+      check_histograms(a.beta2_histogram, b.beta2_histogram);
+    };
+    check_bits(off, on);
 
-    // Put a segment boundary before the prefix so overlap steps can affect the checkpoint if counted.
-    opt.segment = 7000;
-    const auto split = analyze(m, s, opt);
-    REQUIRE(split.st == status::success);
-    REQUIRE(split.area_gaps == on.area_gaps);
+    opt.sv_gap_window = 50;
+    const auto with_sv = analyze(m, s, opt);
+    check_bits(on, with_sv);
+    REQUIRE(on.area_gaps == with_sv.area_gaps);
+    REQUIRE_FALSE(on.sv_gap_min_prefix.has_value());
+    REQUIRE_FALSE(on.sv_gap_min_final.has_value());
+    REQUIRE(with_sv.sv_gap_min_prefix.has_value());
+    REQUIRE(with_sv.sv_gap_min_final.has_value());
+
+    // Put a segment boundary before the prefix, and also check a boundary inside a window.
+    for (const auto segment : {7000, 7001})
+    {
+      CAPTURE(segment);
+      opt.segment = segment;
+      const auto split = analyze(m, s, opt);
+      REQUIRE(split.st == status::success);
+      REQUIRE(split.area_gaps == on.area_gaps);
+      REQUIRE(split.sv_gap_min_prefix == with_sv.sv_gap_min_prefix);
+      REQUIRE(split.sv_gap_min_final == with_sv.sv_gap_min_final);
+    }
   }
   SECTION("prefix with no records")
   {

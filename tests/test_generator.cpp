@@ -61,7 +61,7 @@ namespace
     return a;
   }
 
-  std::string small_config(const std::filesystem::path &directory, int attempts = 2, int confirm_steps = 0)
+  std::string small_config(const std::filesystem::path &directory, int attempts = 2, int confirm_steps = 0, int sv_gap_window = 0)
   {
     std::ostringstream text;
     text << R"([map]
@@ -81,7 +81,10 @@ segment = 1000000
 angles = true
 histogram_bins = 10
 window_length = 64
-[labels]
+)";
+    if (sv_gap_window != 0)
+      text << "sv_gap_window = " << sv_gap_window << '\n';
+    text << R"([labels]
 le_zero = 1e-3
 beta_min = 1e-4
 confirm_steps = )"
@@ -186,7 +189,7 @@ TEST_CASE("Generator writes deterministic resumable Parquet chunks", "[generator
       REQUIRE(unwrap(md->Get("regime_names")) == "0:escaped,1:regular,2:chaotic,3:pseudohyperbolic,4:hyperbolic");
       REQUIRE(unwrap(md->Get("status_names")) == "0:success,1:escaped");
       REQUIRE(unwrap(md->Get("ph_checks")) ==
-              R"({"area_margins":[0, 0.125, 0.25],"area_margin_decide":0.25,"area_drift_min":3,"beta2_fall_ratio":0.8})");
+              R"({"area_margins":[0, 0.125, 0.25],"area_margin_decide":0.25,"area_drift_min":3,"beta2_fall_ratio":0.8,"sv_gap_window":0})");
     }
     const auto statuses = column<arrow::UInt8Array>(p, "status");
     const auto regimes = column<arrow::UInt8Array>(p, "regime");
@@ -198,6 +201,8 @@ TEST_CASE("Generator writes deterministic resumable Parquet chunks", "[generator
     const auto beta2_prefix = column<arrow::DoubleArray>(p, "min_beta2_prefix");
     const auto beta2_unresolved = column<arrow::BooleanArray>(p, "beta2_unresolved");
     const auto area_drift = column<arrow::BooleanArray>(p, "area_drift");
+    CHECK(column<arrow::DoubleArray>(p, "sv_gap_min_prefix")->null_count() == p->num_rows());
+    CHECK(column<arrow::DoubleArray>(p, "sv_gap_min_final")->null_count() == p->num_rows());
     const auto below = column<arrow::UInt64Array>(p, "beta1_below");
     const auto hist = column<arrow::FixedSizeListArray>(p, "beta1_hist");
     const auto counts = std::dynamic_pointer_cast<arrow::UInt64Array>(hist->values());
@@ -399,7 +404,7 @@ TEST_CASE("Point recomputation reproduces stored tasks and supplies extra histog
                     ("henon-point-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
   REQUIRE(std::filesystem::create_directory(root));
   const temporary_directory cleanup{root};
-  const auto cfg = parse_config(small_config(root, 2, 200000));
+  const auto cfg = parse_config(small_config(root, 2, 200000, 50));
   const build_info build{"test-hash", "test-compiler", "Release"};
   std::ostringstream progress;
   REQUIRE(run(cfg, build, progress).chunks_computed == 2);
@@ -472,6 +477,8 @@ TEST_CASE("Point recomputation reproduces stored tasks and supplies extra histog
         }
         REQUIRE(column<arrow::FixedSizeListArray>(extra_windows, "series")->value_length() == requested_window);
         REQUIRE(column<arrow::Int64Array>(extra_points, "n_steps")->Value(0) == steps);
+        REQUIRE(column<arrow::DoubleArray>(extra_points, "sv_gap_min_prefix")->IsValid(0));
+        REQUIRE(column<arrow::DoubleArray>(extra_points, "sv_gap_min_final")->IsValid(0));
         const auto first_check = points->schema()->GetFieldIndex("min_beta2_prefix");
         REQUIRE(first_check >= 0);
         for (int c = first_check; c < points->num_columns(); ++c)

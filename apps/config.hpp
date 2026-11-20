@@ -133,7 +133,8 @@ namespace henon_data
     const auto &grid = table_at(root, "grid");
     check_keys(grid, "grid", {"x", "y", "attempts", "delta"});
     const auto &analysis_table = table_at(root, "analysis");
-    check_keys(analysis_table, "analysis", {"n_transient", "n_relax", "n_steps", "segment", "angles", "histogram_bins", "window_length"});
+    check_keys(analysis_table, "analysis", {"n_transient", "n_relax", "n_steps", "segment", "angles", "histogram_bins", "window_length"},
+               {"sv_gap_window"});
     const auto &labels = table_at(root, "labels");
     check_keys(labels, "labels", {"le_zero", "beta_min", "confirm_steps"},
                {"area_margins", "area_margin_decide", "area_drift_min", "beta2_fall_ratio"});
@@ -175,6 +176,8 @@ namespace henon_data
       throw std::runtime_error("analysis.histogram_bins must fit a nonnegative size_t");
     a.histogram_bins = static_cast<std::size_t>(bins);
     a.window_length = value<std::int64_t>(analysis_table, "window_length", "analysis");
+    if (analysis_table.contains("sv_gap_window"))
+      a.sv_gap_window = value<std::int64_t>(analysis_table, "sv_gap_window", "analysis");
     if (const auto message = validate(a); !message.empty())
       throw std::runtime_error(message);
 

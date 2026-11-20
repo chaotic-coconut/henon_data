@@ -13,6 +13,7 @@
 #include "henon_data/henon.hpp"
 #include "henon_data/orbit.hpp"
 #include "henon_data/utils.hpp"
+#include "henon_data/window_gap.hpp"
 
 namespace henon_data
 {
@@ -32,6 +33,7 @@ namespace henon_data
     std::size_t histogram_bins = 0;   // 0: off; used only when angles is true
     std::int64_t window_length = 0;   // 0: off; must be <= n_steps
     std::vector<double> area_margins; // absolute log-area margins; empty: off
+    std::int64_t sv_gap_window = 0;   // aligned product length; 0: off
   };
 
   inline std::string validate(const analysis_options &opt)
@@ -51,6 +53,8 @@ namespace henon_data
       return "window_length must be between 0 and n_steps";
     if (opt.histogram_bins != 0 && !opt.angles)
       return "histogram_bins requires angles";
+    if (opt.sv_gap_window != 0 && (opt.sv_gap_window < 2 || opt.sv_gap_window > opt.n_steps / 10))
+      return "sv_gap_window must be 0 or between 2 and n_steps / 10";
     if (std::ranges::any_of(opt.area_margins, [](double margin) { return !std::isfinite(margin) || margin < 0.; }))
       return "area_margins must be finite and nonnegative";
     return {};
@@ -82,6 +86,7 @@ namespace henon_data
     std::vector<float> window;       // window[i] = z after i + 1 measurement steps
     std::vector<area_gap> area_gaps; // same order as analysis_options::area_margins
     std::optional<double> min_beta2_prefix;
+    std::optional<double> sv_gap_min_prefix, sv_gap_min_final;
   };
 
   namespace analysis_detail
@@ -174,8 +179,11 @@ namespace henon_data
       area_trackers.emplace_back(margin);
     const auto prefix = opt.n_steps / 10;
     const double log_abs_B = std::log(std::abs(m.B));
+    std::optional<analysis_detail::window_gap> sv_gap;
+    if (opt.sv_gap_window > 0)
+      sv_gap.emplace(m.B);
     double sum_u = 0., sum_cu = 0.;
-    const auto measure = [&](const std::array<double, 2> &norms, std::int64_t g)
+    const auto measure = [&](const std::array<double, 2> &norms, std::int64_t g, const jac &j)
     {
       sum_u += std::log(norms[0]);
       const double log_norm_cu = std::log(norms[1]);
@@ -192,16 +200,33 @@ namespace henon_data
       }
       if (g < opt.window_length)
         result.window[static_cast<std::size_t>(g)] = static_cast<float>(s[2]);
+      if (sv_gap)
+      {
+        sv_gap->push(j.c, j.d);
+        if (sv_gap->size() == opt.sv_gap_window)
+        {
+          const auto logs = sv_gap->log_singular_values();
+          const double gap = logs[1] - logs[2];
+          if (std::isfinite(gap))
+          {
+            result.sv_gap_min_final = std::min(gap, result.sv_gap_min_final.value_or(gap));
+            if (g < prefix)
+              result.sv_gap_min_prefix = std::min(gap, result.sv_gap_min_prefix.value_or(gap));
+          }
+          sv_gap->reset();
+        }
+      }
     };
 
     if (!opt.angles)
     {
       for (std::int64_t g = 0; g < opt.n_steps; ++g)
       {
-        const auto norms = forward(m.jacobian(s));
+        const auto j = m.jacobian(s);
+        const auto norms = forward(j);
         if (!(std::abs(s[2]) < escape_limit))
           return failed(status::escaped);
-        measure(norms, g);
+        measure(norms, g, j);
       }
     }
     else
@@ -247,7 +272,7 @@ namespace henon_data
             unstable.push_back(e_u);
             normals.push_back(n_cu);
             const auto norms = forward(jacobians.back());
-            measure(norms, g + i);
+            measure(norms, g + i, jacobians.back());
           }
           else
             s = m.step(s);

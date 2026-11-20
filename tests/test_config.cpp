@@ -72,6 +72,7 @@ TEST_CASE("Configuration parses every required field and preserves the input", "
   REQUIRE(c.analysis.angles);
   REQUIRE(c.analysis.histogram_bins == 64);
   REQUIRE(c.analysis.window_length == 4096);
+  REQUIRE(c.analysis.sv_gap_window == 0);
   REQUIRE(c.labels.le_zero == 2e-3);
   REQUIRE(c.labels.beta_min == 5e-5);
   REQUIRE(c.labels.confirm_steps == 3000000);
@@ -101,6 +102,8 @@ TEST_CASE("Configuration rejects invalid keys types and values", "[config]")
       {"[analysis]", "[analysis]\nn_step = 100000", "analysis.n_step"},
       {"n_steps = 100000", "n_steps = 1e5", "analysis.n_steps"},
       {"angles = true", "angles = 1", "analysis.angles"},
+      {"[analysis]", "[analysis]\nsv_gap_window = 1", "sv_gap_window"},
+      {"[analysis]", "[analysis]\nsv_gap_window = 10001", "sv_gap_window"},
       {"family = \"quadratic\"", "family = \"lorenz\"", "map.family"},
       {"name = \"M1\"", "name = \"A\"", "grid.x.name"},
       {"name = \"M2\"", "name = \"M1\"", "grid.y.name"},

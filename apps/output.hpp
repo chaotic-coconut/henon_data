@@ -156,6 +156,8 @@ namespace henon_data::output_detail
     }
     b.column<arrow::BooleanBuilder>("beta2_unresolved", [](const auto &r) { return r.labelled.beta2_unresolved; });
     b.column<arrow::BooleanBuilder>("area_drift", [](const auto &r) { return r.labelled.area_drift; });
+    b.column<arrow::DoubleBuilder>("sv_gap_min_prefix", [](const auto &r) { return r.labelled.result.sv_gap_min_prefix; });
+    b.column<arrow::DoubleBuilder>("sv_gap_min_final", [](const auto &r) { return r.labelled.result.sv_gap_min_final; });
     return b.finish(metadata);
   }
 

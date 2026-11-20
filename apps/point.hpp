@@ -52,6 +52,7 @@ namespace henon_data
       auto initial_opt = cfg.analysis;
       initial_opt.window_length = 0;
       initial_opt.histogram_bins = 0;
+      initial_opt.sv_gap_window = 0;
       const auto initial = label_detail::run_analysis(task.m, task.s0, std::move(initial_opt), cfg.labels, false);
       if (label_detail::confirmation_candidate(initial.label))
       {
