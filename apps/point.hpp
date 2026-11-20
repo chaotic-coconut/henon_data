@@ -45,7 +45,9 @@ namespace henon_data
         n_steps > initial_steps && std::ranges::any_of(cfg.labels.area_margins, [](double fraction) { return fraction > 0.; });
     bool decides_label = n_steps == horizon && horizon == initial_steps && cfg.analysis.angles;
     std::optional<double> initial_mean;
-    if (confirm_at_horizon || needs_pilot_for_margins)
+    // Without angles the generator cannot label a pilot PH or hyperbolic (both need min_beta1 or min_beta2), so it
+    // never confirmed this pixel and no positive margin can be derived: skip the pilot.
+    if (cfg.analysis.angles && (confirm_at_horizon || needs_pilot_for_margins))
     {
       auto initial_opt = cfg.analysis;
       initial_opt.window_length = 0;
