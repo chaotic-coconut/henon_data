@@ -51,6 +51,14 @@ namespace
     REQUIRE(std::isfinite(*a.min_beta1));
     REQUIRE(std::isfinite(*a.min_beta2));
   }
+
+  double normalize_in_place(vec3 &v)
+  {
+    const double norm = std::sqrt(dot(v, v));
+    for (double &component : v)
+      component /= norm;
+    return norm;
+  }
 } // namespace
 
 TEST_CASE("Analysis single-vector exponents agree with QR", "[analysis]")
@@ -129,19 +137,153 @@ TEST_CASE("Analysis window agrees exactly with record", "[analysis]")
   REQUIRE(a.window == out);
 }
 
-TEST_CASE("Analysis respects twins symmetry exactly", "[analysis]")
+TEST_CASE("Analysis respects twins symmetry exactly", "[analysis][theory]")
 {
   const auto &m = maps[1];
-  const auto s = start(1, 5, m);
-  auto opt = options(200000);
-  opt.n_transient = 0;
-  const auto a = analyze(m, s, opt);
-  const auto b = analyze(m, {-s[0], -s[1], -s[2]}, opt);
-  require_success(a);
-  require_success(b);
-  REQUIRE(a.lyapunov_exponents == b.lyapunov_exponents);
-  REQUIRE(a.min_beta1 == b.min_beta1);
-  REQUIRE(a.min_beta2 == b.min_beta2);
+  SECTION("raw analysis")
+  {
+    const auto s = start(1, 5, m);
+    auto opt = options(200000);
+    opt.n_transient = 0;
+    const auto a = analyze(m, s, opt);
+    const auto b = analyze(m, {-s[0], -s[1], -s[2]}, opt);
+    require_success(a);
+    require_success(b);
+    REQUIRE(a.lyapunov_exponents == b.lyapunov_exponents);
+    REQUIRE(a.min_beta1 == b.min_beta1);
+    REQUIRE(a.min_beta2 == b.min_beta2);
+  }
+  SECTION("confirmed pseudohyperbolic analysis")
+  {
+    constexpr vec3 s{0.004, -0.003, 0.006};
+    auto opt = options(100000);
+    opt.n_transient = 100000;
+    opt.n_relax = 10000;
+    label_options lab;
+    lab.confirm_steps = 1000000;
+    const auto a = label_orbit(m, s, opt, lab);
+    const auto b = label_orbit(m, {-s[0], -s[1], -s[2]}, opt, lab);
+    REQUIRE(a.label == regime::pseudohyperbolic);
+    REQUIRE(b.label == a.label);
+    REQUIRE(a.n_steps == lab.confirm_steps);
+    REQUIRE(b.n_steps == a.n_steps);
+    REQUIRE(a.area_checks.size() == lab.area_margins.size());
+    REQUIRE(b.area_checks.size() == a.area_checks.size());
+    const auto bits = [](double x) { return std::bit_cast<std::uint64_t>(x); };
+    for (std::size_t i = 0; i < a.area_checks.size(); ++i)
+    {
+      CAPTURE(i);
+      REQUIRE(a.area_checks[i].has_value());
+      REQUIRE(b.area_checks[i].has_value());
+      CHECK(bits(a.area_checks[i]->epsilon) == bits(b.area_checks[i]->epsilon));
+      CHECK(a.area_checks[i]->gap == b.area_checks[i]->gap);
+    }
+    REQUIRE(a.result.min_beta2_prefix.has_value());
+    REQUIRE(b.result.min_beta2_prefix.has_value());
+    CHECK(bits(*a.result.min_beta2_prefix) == bits(*b.result.min_beta2_prefix));
+    REQUIRE(a.beta2_unresolved.has_value());
+    REQUIRE(a.area_drift.has_value());
+    CHECK(a.beta2_unresolved == b.beta2_unresolved);
+    CHECK(a.area_drift == b.area_drift);
+  }
+}
+
+TEST_CASE("Fixed-point area rate equals the expansion of the leading eigenspace", "[analysis][theory]")
+{
+  const auto &m = maps[0];
+  const double kappa = m.B + m.M2 - 1.;
+  const double z = (kappa + std::sqrt(kappa * kappa + 4. * m.M1)) / 2.;
+  const vec3 fixed{z, z, z};
+  const auto next = m.step(fixed);
+  for (std::size_t i = 0; i < fixed.size(); ++i)
+    REQUIRE_THAT(next[i], Catch::Matchers::WithinAbs(fixed[i], 1e-15));
+
+  const auto j = m.jacobian(fixed);
+  const auto polynomial = [&](double x) { return ((x - j.d) * x - j.c) * x - m.B; };
+  const auto root = [&](double lower, double upper)
+  {
+    const bool lower_sign = std::signbit(polynomial(lower));
+    REQUIRE(lower_sign != std::signbit(polynomial(upper)));
+    for (int i = 0; i < 60; ++i)
+    {
+      const double middle = std::midpoint(lower, upper);
+      if (std::signbit(polynomial(middle)) == lower_sign)
+        lower = middle;
+      else
+        upper = middle;
+    }
+    return std::midpoint(lower, upper);
+  };
+  // The disjoint brackets are in descending order of eigenvalue modulus.
+  const double mu1 = root(-1.3, -1.2), mu2 = root(0.8, 0.9), mu3 = root(-0.7, -0.6);
+  REQUIRE_THAT(std::abs(mu1 * mu2 * mu3), Catch::Matchers::WithinAbs(std::abs(m.B), 1e-12));
+  const double expected = std::log(std::abs(mu1)) + std::log(std::abs(mu2));
+  const double log_abs_B = std::log(std::abs(m.B));
+  vec3 normal{2. / 3., 1. / 3., -2. / 3.};
+  for (int k = 0; k < 300; ++k)
+  {
+    normal = m.apply_JinvT(j, normal);
+    normalize_in_place(normal);
+  }
+  for (int k = 0; k < 10; ++k)
+  {
+    normal = m.apply_JinvT(j, normal);
+    const double area = log_abs_B + std::log(normalize_in_place(normal));
+    CHECK_THAT(area, Catch::Matchers::WithinAbs(expected, 1e-12));
+  }
+}
+
+TEST_CASE("Area, line stretch, and angle recover the determinant along an orbit", "[analysis][theory]")
+{
+  const auto &m = maps[0];
+  vec3 s{0.511, 0.512, 0.510};
+  for (int k = 0; k < 100000; ++k)
+    s = m.step(s);
+  std::array<jac, 3000> jacobians;
+  for (auto &j : jacobians)
+  {
+    j = m.jacobian(s);
+    s = m.step(s);
+  }
+
+  constexpr std::size_t first = 1000, last = 2000;
+  const double log_abs_B = std::log(std::abs(m.B));
+  vec3 normal{2. / 3., 1. / 3., -2. / 3.};
+  for (std::size_t k = 0; k < first; ++k)
+  {
+    normal = m.apply_JinvT(jacobians[k], normal);
+    normalize_in_place(normal);
+  }
+  std::array<vec3, last - first + 1> normals;
+  std::array<double, last - first> area_increments, log_inverse_stretches;
+  normals.front() = normal;
+  for (std::size_t k = first; k < last; ++k)
+  {
+    const auto i = k - first;
+    normals[i + 1] = m.apply_JinvT(jacobians[k], normals[i]);
+    area_increments[i] = log_abs_B + std::log(normalize_in_place(normals[i + 1]));
+  }
+
+  vec3 line{-2. / 3., 2. / 3., -1. / 3.};
+  vec3 line_at_last{};
+  for (std::size_t k = jacobians.size(); k-- > first;)
+  {
+    line = m.apply_Jinv(jacobians[k], line);
+    const double r = normalize_in_place(line);
+    if (k == last)
+      line_at_last = line;
+    if (k < last)
+      log_inverse_stretches[k - first] = std::log(r);
+  }
+  const double sin_first = std::abs(dot(normals.front(), line));
+  const double sin_last = std::abs(dot(normals.back(), line_at_last));
+  REQUIRE(sin_first > 0.);
+  REQUIRE(sin_last > 0.);
+  const double sum_area = std::accumulate(area_increments.begin(), area_increments.end(), 0.);
+  const double sum_log_r = std::accumulate(log_inverse_stretches.begin(), log_inverse_stretches.end(), 0.);
+  // The endpoint angle terms account for transporting the line and the plane together.
+  CHECK_THAT(sum_area - sum_log_r + std::log(sin_last) - std::log(sin_first),
+             Catch::Matchers::WithinAbs((last - first) * log_abs_B, 1e-10));
 }
 
 TEST_CASE("Analysis histograms count every measurement and locate the minima", "[analysis]")
