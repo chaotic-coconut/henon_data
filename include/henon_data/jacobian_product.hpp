@@ -105,8 +105,10 @@ namespace henon_data::analysis_detail
       if (gij == 0.)
         return;
       const double half_difference = 0.5 * (gjj - gii);
-      // Use hypot before division so the ratio of the entries cannot overflow.
-      const double tangent = gij / (half_difference + std::copysign(std::hypot(half_difference, gij), half_difference));
+      // Product scaling bounds the sum of squares. Use hypot when the sum underflows.
+      const double squared_length = half_difference * half_difference + gij * gij;
+      const double length = std::isnormal(squared_length) ? std::sqrt(squared_length) : std::hypot(half_difference, gij);
+      const double tangent = gij / (half_difference + std::copysign(length, half_difference));
       const double cosine = 1. / std::sqrt(1. + tangent * tangent);
       const double sine = tangent * cosine;
       const double shift = tangent * gij;
