@@ -1,3 +1,5 @@
+#include "reference.hpp"
+
 #include <henon_data/analysis.hpp>
 #include <henon_data/lyapunov.hpp>
 #include <henon_data/regime.hpp>
@@ -22,19 +24,9 @@
 namespace
 {
   using namespace henon_data;
-  constexpr std::array maps{quadratic(-0.02, 0.85), cubic(-0.9, 0.9)};
-
-  vec3 start(std::uint64_t system, std::uint64_t attempt, const henon_map &m)
-  {
-    vec3 center{};
-    if (system == 0)
-    {
-      const double kappa = m.B + m.M2 - 1.;
-      const double zp = (kappa + std::sqrt(kappa * kappa + 4. * m.M1)) / 2.;
-      center = {zp, zp, zp};
-    }
-    return initial_condition(seed_for(system, 0, 0, attempt), center, 0.01);
-  }
+  using test_reference::normalize;
+  using test_reference::reference_maps;
+  using test_reference::reference_start;
 
   analysis_options options(std::int64_t n = 100000)
   {
@@ -45,20 +37,12 @@ namespace
 
   void require_success(const analysis &a)
   {
-    REQUIRE(a.st == status::success);
+    REQUIRE(a.orbit_status == status::success);
     REQUIRE(a.min_beta1.has_value());
     REQUIRE(a.min_beta2.has_value());
     INFO(std::setprecision(17) << "beta1=" << *a.min_beta1 << ", beta2=" << *a.min_beta2);
     REQUIRE(std::isfinite(*a.min_beta1));
     REQUIRE(std::isfinite(*a.min_beta2));
-  }
-
-  double normalize_in_place(vec3 &v)
-  {
-    const double norm = std::sqrt(dot(v, v));
-    for (double &component : v)
-      component /= norm;
-    return norm;
   }
 
   std::array<double, 3> reference_eigenvalues(jac j, double B)
@@ -88,15 +72,15 @@ namespace
 
 TEST_CASE("Analysis single-vector exponents agree with QR", "[analysis]")
 {
-  for (std::uint64_t system = 0; system < maps.size(); ++system)
+  for (std::uint64_t system = 0; system < reference_maps.size(); ++system)
   {
     CAPTURE(system);
-    const auto &m = maps[system];
-    const auto initial = start(system, 0, m);
+    const auto &m = reference_maps[system];
+    const auto initial = reference_start(static_cast<map_family>(system), 0);
     auto s = initial;
     REQUIRE(transient(m, s, 10000) == status::success);
     const auto q = lyapunov(m, s, 10000, 100000);
-    REQUIRE(q.st == status::success);
+    REQUIRE(q.orbit_status == status::success);
     const auto a = analyze(m, initial, options());
     require_success(a);
     REQUIRE(a.lyapunov_exponents[0] == q.lyapunov_exponents[0]);
@@ -111,10 +95,10 @@ TEST_CASE("Analysis single-vector exponents agree with QR", "[analysis]")
 
 TEST_CASE("Reference analysis has a positive pseudohyperbolic angle bound", "[analysis]")
 {
-  for (std::uint64_t system = 0; system < maps.size(); ++system)
+  for (std::uint64_t system = 0; system < reference_maps.size(); ++system)
   {
     CAPTURE(system);
-    const auto a = analyze(maps[system], start(system, 0, maps[system]), options());
+    const auto a = analyze(reference_maps[system], reference_start(static_cast<map_family>(system), 0), options());
     require_success(a);
     CAPTURE(*a.min_beta2);
     // Measured beta2: quadratic 0.0842 to 0.0861, twins 0.0752 to 0.0792; lower bound 0.05.
@@ -124,8 +108,8 @@ TEST_CASE("Reference analysis has a positive pseudohyperbolic angle bound", "[an
 
 TEST_CASE("Analysis is invariant under memory segmentation", "[analysis][slow]")
 {
-  const auto &m = maps[0];
-  const auto s = start(0, 1, m);
+  const auto &m = reference_maps[0];
+  const auto s = reference_start(map_family::quadratic, 1);
   auto opt = options(1000000);
   opt.window_length = 4096;
   opt.segment = 1000000;
@@ -148,8 +132,8 @@ TEST_CASE("Analysis is invariant under memory segmentation", "[analysis][slow]")
 
 TEST_CASE("Analysis window agrees exactly with record", "[analysis]")
 {
-  const auto &m = maps[0];
-  const auto initial = start(0, 2, m);
+  const auto &m = reference_maps[0];
+  const auto initial = reference_start(map_family::quadratic, 2);
   auto opt = options();
   opt.window_length = 4096;
   const auto a = analyze(m, initial, opt);
@@ -164,10 +148,10 @@ TEST_CASE("Analysis window agrees exactly with record", "[analysis]")
 
 TEST_CASE("Analysis respects twins symmetry exactly", "[analysis][theory]")
 {
-  const auto &m = maps[1];
+  const auto &m = reference_maps[1];
   SECTION("raw analysis")
   {
-    const auto s = start(1, 5, m);
+    const auto s = reference_start(map_family::cubic, 5);
     auto opt = options(200000);
     opt.n_transient = 0;
     const auto a = analyze(m, s, opt);
@@ -192,7 +176,7 @@ TEST_CASE("Analysis respects twins symmetry exactly", "[analysis][theory]")
     REQUIRE(b.label == a.label);
     REQUIRE(a.n_steps == lab.confirm_steps);
     REQUIRE(b.n_steps == a.n_steps);
-    REQUIRE(a.area_checks.size() == lab.area_margins.size());
+    REQUIRE(a.area_checks.size() == lab.area_margin_fractions.size());
     REQUIRE(b.area_checks.size() == a.area_checks.size());
     const auto bits = [](double x) { return std::bit_cast<std::uint64_t>(x); };
     for (std::size_t i = 0; i < a.area_checks.size(); ++i)
@@ -200,7 +184,7 @@ TEST_CASE("Analysis respects twins symmetry exactly", "[analysis][theory]")
       CAPTURE(i);
       REQUIRE(a.area_checks[i].has_value());
       REQUIRE(b.area_checks[i].has_value());
-      CHECK(bits(a.area_checks[i]->epsilon) == bits(b.area_checks[i]->epsilon));
+      CHECK(bits(a.area_checks[i]->margin) == bits(b.area_checks[i]->margin));
       CHECK(a.area_checks[i]->gap == b.area_checks[i]->gap);
     }
     REQUIRE(a.result.min_beta2_prefix.has_value());
@@ -215,9 +199,8 @@ TEST_CASE("Analysis respects twins symmetry exactly", "[analysis][theory]")
 
 TEST_CASE("Fixed-point area rate equals the expansion of the leading eigenspace", "[analysis][theory]")
 {
-  const auto &m = maps[0];
-  const double kappa = m.B + m.M2 - 1.;
-  const double z = (kappa + std::sqrt(kappa * kappa + 4. * m.M1)) / 2.;
+  const auto &m = reference_maps[0];
+  const double z = quadratic_fixed_point(m).value();
   const vec3 fixed{z, z, z};
   const auto next = m.step(fixed);
   for (std::size_t i = 0; i < fixed.size(); ++i)
@@ -232,21 +215,20 @@ TEST_CASE("Fixed-point area rate equals the expansion of the leading eigenspace"
   for (int k = 0; k < 300; ++k)
   {
     normal = m.apply_JinvT(j, normal);
-    normalize_in_place(normal);
+    normalize(normal);
   }
   for (int k = 0; k < 10; ++k)
   {
     normal = m.apply_JinvT(j, normal);
-    const double area = log_abs_B + std::log(normalize_in_place(normal));
+    const double area = log_abs_B + std::log(normalize(normal));
     CHECK_THAT(area, Catch::Matchers::WithinAbs(expected, 1e-12));
   }
 }
 
-TEST_CASE("Fixed-point window singular logs include the eigenvector corrections", "[analysis][sv-gap]")
+TEST_CASE("Fixed-point product singular logs include the eigenvector corrections", "[analysis][sv-gap]")
 {
-  const auto &m = maps[0];
-  const double kappa = m.B + m.M2 - 1.;
-  const double z = (kappa + std::sqrt(kappa * kappa + 4. * m.M1)) / 2.;
+  const auto &m = reference_maps[0];
+  const double z = quadratic_fixed_point(m).value();
   const jac j{m.M2, -2. * z};
   const auto [mu1, mu2, mu3] = reference_eigenvalues(j, m.B);
   const auto log_cosine = [&](double mu)
@@ -259,7 +241,7 @@ TEST_CASE("Fixed-point window singular logs include the eigenvector corrections"
   constexpr int length = 1000;
   const std::array expected{length * std::log(std::abs(mu1)) - log_cos1, length * std::log(std::abs(mu2)) + log_cos1 - log_cos3,
                             length * std::log(std::abs(mu3)) + log_cos3};
-  analysis_detail::window_gap gap(m.B);
+  analysis_detail::jacobian_product gap(m.B);
   for (int k = 0; k < length; ++k)
     gap.push(j.c, j.d);
   const auto actual = gap.log_singular_values();
@@ -270,6 +252,16 @@ TEST_CASE("Fixed-point window singular logs include the eigenvector corrections"
   }
 }
 
+TEST_CASE("Equal singular values give a zero gap", "[analysis][sv-gap]")
+{
+  analysis_detail::jacobian_product product(0.7);
+  product.push(0., 0.);
+  product.push(0., 0.);
+  const double gap = product.gap();
+  CHECK(gap >= 0.);
+  CHECK(gap <= 1e-15);
+}
+
 TEST_CASE("Analysis reproduces reference singular-value gaps", "[analysis][sv-gap]")
 {
   auto opt = options(100000);
@@ -278,21 +270,39 @@ TEST_CASE("Analysis reproduces reference singular-value gaps", "[analysis][sv-ga
   for (const auto [length, expected] : std::array{std::pair{10, 2.60256}, std::pair{30, 8.52056}, std::pair{50, 14.8173}})
   {
     CAPTURE(length);
-    opt.sv_gap_window = length;
-    const auto a = analyze(maps[0], sv_gap_start, opt);
-    REQUIRE(a.st == status::success);
+    opt.sv_gap_product_steps = length;
+    const auto a = analyze(reference_maps[0], sv_gap_start, opt);
+    REQUIRE(a.orbit_status == status::success);
     REQUIRE(a.sv_gap_min_final.has_value());
     CHECK_THAT(*a.sv_gap_min_final, Catch::Matchers::WithinAbs(expected, 1e-4));
+    if (length == 50)
+    {
+      auto prefix_opt = opt;
+      prefix_opt.n_steps = 10000;
+      const auto prefix = analyze(reference_maps[0], sv_gap_start, prefix_opt);
+      REQUIRE(prefix.orbit_status == status::success);
+      REQUIRE(a.sv_gap_min_prefix.has_value());
+      REQUIRE(prefix.sv_gap_min_final.has_value());
+      CHECK_THAT(*a.sv_gap_min_prefix, Catch::Matchers::WithinAbs(15.56150, 1e-4));
+      CHECK(std::bit_cast<std::uint64_t>(*a.sv_gap_min_prefix) == std::bit_cast<std::uint64_t>(*prefix.sv_gap_min_final));
+
+      // The second product has a smaller gap and ends beyond the 50-step prefix.
+      auto boundary_opt = opt;
+      boundary_opt.n_steps = 500;
+      const auto boundary = analyze(reference_maps[0], sv_gap_start, boundary_opt);
+      REQUIRE(boundary.sv_gap_min_prefix.has_value());
+      CHECK_THAT(*boundary.sv_gap_min_prefix, Catch::Matchers::WithinAbs(19.45849, 1e-4));
+    }
   }
 }
 
 TEST_CASE("Aligned products satisfy the inverse-transpose identity on an orbit", "[analysis][sv-gap]")
 {
-  const auto &m = maps[0];
+  const auto &m = reference_maps[0];
   auto s = sv_gap_start;
   for (int k = 0; k < 100000 + 10000; ++k)
     s = m.step(s);
-  analysis_detail::window_gap gap(m.B);
+  analysis_detail::jacobian_product gap(m.B);
   for (int k = 0; k < 10; ++k)
   {
     const auto j = m.jacobian(s);
@@ -316,7 +326,7 @@ TEST_CASE("Aligned products satisfy the inverse-transpose identity on an orbit",
 
 TEST_CASE("Area, line stretch, and angle recover the determinant along an orbit", "[analysis][theory]")
 {
-  const auto &m = maps[0];
+  const auto &m = reference_maps[0];
   vec3 s{0.511, 0.512, 0.510};
   for (int k = 0; k < 100000; ++k)
     s = m.step(s);
@@ -333,7 +343,7 @@ TEST_CASE("Area, line stretch, and angle recover the determinant along an orbit"
   for (std::size_t k = 0; k < first; ++k)
   {
     normal = m.apply_JinvT(jacobians[k], normal);
-    normalize_in_place(normal);
+    normalize(normal);
   }
   std::array<vec3, last - first + 1> normals;
   std::array<double, last - first> area_increments, log_inverse_stretches;
@@ -342,7 +352,7 @@ TEST_CASE("Area, line stretch, and angle recover the determinant along an orbit"
   {
     const auto i = k - first;
     normals[i + 1] = m.apply_JinvT(jacobians[k], normals[i]);
-    area_increments[i] = log_abs_B + std::log(normalize_in_place(normals[i + 1]));
+    area_increments[i] = log_abs_B + std::log(normalize(normals[i + 1]));
   }
 
   vec3 line{-2. / 3., 2. / 3., -1. / 3.};
@@ -350,7 +360,7 @@ TEST_CASE("Area, line stretch, and angle recover the determinant along an orbit"
   for (std::size_t k = jacobians.size(); k-- > first;)
   {
     line = m.apply_Jinv(jacobians[k], line);
-    const double r = normalize_in_place(line);
+    const double r = normalize(line);
     if (k == last)
       line_at_last = line;
     if (k < last)
@@ -369,10 +379,10 @@ TEST_CASE("Area, line stretch, and angle recover the determinant along an orbit"
 
 TEST_CASE("Analysis histograms count every measurement and locate the minima", "[analysis]")
 {
-  const auto &m = maps[0];
+  const auto &m = reference_maps[0];
   auto opt = options();
   opt.histogram_bins = 1000;
-  const auto a = analyze(m, start(0, 0, m), opt);
+  const auto a = analyze(m, reference_start(map_family::quadratic, 0), opt);
   require_success(a);
   REQUIRE(a.beta1_histogram.has_value());
   REQUIRE(a.beta2_histogram.has_value());
@@ -396,21 +406,21 @@ TEST_CASE("Analysis histograms count every measurement and locate the minima", "
   check(*a.beta1_histogram, *a.min_beta1);
   check(*a.beta2_histogram, *a.min_beta2);
   opt.histogram_bins = 0;
-  const auto no_histograms = analyze(m, start(0, 0, m), opt);
+  const auto no_histograms = analyze(m, reference_start(map_family::quadratic, 0), opt);
   REQUIRE_FALSE(no_histograms.beta1_histogram.has_value());
   REQUIRE_FALSE(no_histograms.beta2_histogram.has_value());
 }
 
 TEST_CASE("Analysis without angles keeps the same exponents", "[analysis]")
 {
-  const auto &m = maps[0];
+  const auto &m = reference_maps[0];
   auto opt = options();
-  const auto s = start(0, 0, m);
+  const auto s = reference_start(map_family::quadratic, 0);
   const auto with_angles = analyze(m, s, opt);
   require_success(with_angles);
   opt.angles = false;
   const auto without = analyze(m, s, opt);
-  REQUIRE(without.st == status::success);
+  REQUIRE(without.orbit_status == status::success);
   REQUIRE_FALSE(without.min_beta1.has_value());
   REQUIRE_FALSE(without.min_beta2.has_value());
   REQUIRE_FALSE(without.min_beta2_prefix.has_value());
@@ -451,7 +461,7 @@ TEST_CASE("Analysis reproduces reference area record gaps", "[analysis][area-gap
   {
     opt.area_margins = {0.0};
     const auto a = analyze(quadratic(0.1912, 0.8008, 0.5), {0.613, 0.614, 0.612}, opt);
-    REQUIRE(a.st == status::success);
+    REQUIRE(a.orbit_status == status::success);
     REQUIRE(a.area_gaps.size() == 1);
     CHECK(a.area_gaps.front().prefix == 139);
     CHECK(a.area_gaps.front().final == 193);
@@ -462,7 +472,7 @@ TEST_CASE("Analysis reproduces reference area record gaps", "[analysis][area-gap
     constexpr vec3 s{0.511, 0.512, 0.510};
     opt.area_margins = {0.0, 0.003};
     const auto a = analyze(m, s, opt);
-    REQUIRE(a.st == status::success);
+    REQUIRE(a.orbit_status == status::success);
     REQUIRE(a.area_gaps.size() == 2);
     CHECK(a.area_gaps[0].prefix == 86);
     CHECK(a.area_gaps[0].final == 86);
@@ -516,7 +526,7 @@ TEST_CASE("Area gaps preserve analysis bits and respect segment boundaries", "[a
     };
     check_bits(off, on);
 
-    opt.sv_gap_window = 50;
+    opt.sv_gap_product_steps = 50;
     const auto with_sv = analyze(m, s, opt);
     check_bits(on, with_sv);
     REQUIRE(on.area_gaps == with_sv.area_gaps);
@@ -525,13 +535,13 @@ TEST_CASE("Area gaps preserve analysis bits and respect segment boundaries", "[a
     REQUIRE(with_sv.sv_gap_min_prefix.has_value());
     REQUIRE(with_sv.sv_gap_min_final.has_value());
 
-    // Put a segment boundary before the prefix, and also check a boundary inside a window.
+    // Check segment boundaries before the prefix and inside a Jacobian product.
     for (const auto segment : {7000, 7001})
     {
       CAPTURE(segment);
       opt.segment = segment;
       const auto split = analyze(m, s, opt);
-      REQUIRE(split.st == status::success);
+      REQUIRE(split.orbit_status == status::success);
       REQUIRE(split.area_gaps == on.area_gaps);
       REQUIRE(split.sv_gap_min_prefix == with_sv.sv_gap_min_prefix);
       REQUIRE(split.sv_gap_min_final == with_sv.sv_gap_min_final);
@@ -543,7 +553,7 @@ TEST_CASE("Area gaps preserve analysis bits and respect segment boundaries", "[a
     auto opt = options(19);
     opt.area_margins = {0.0};
     const auto a = analyze(quadratic(0., 0., 0.125), {}, opt);
-    REQUIRE(a.st == status::success);
+    REQUIRE(a.orbit_status == status::success);
     REQUIRE(a.area_gaps == std::vector{area_gap{1, 19}});
   }
 }
@@ -585,8 +595,8 @@ TEST_CASE("Escaped analysis returns NaNs and no partial results", "[analysis]")
   opt.window_length = 4096;
   opt.histogram_bins = 1000;
   opt.area_margins = {0.0};
-  const auto a = analyze(maps[0], {5., 5., 5.}, opt);
-  REQUIRE(a.st == status::escaped);
+  const auto a = analyze(reference_maps[0], {5., 5., 5.}, opt);
+  REQUIRE(a.orbit_status == status::escaped);
   for (const auto le : a.lyapunov_exponents)
     REQUIRE(std::isnan(le));
   REQUIRE_FALSE(a.min_beta1.has_value());
@@ -606,9 +616,9 @@ TEST_CASE("Stable fixed points are labelled regular", "[analysis]")
   {
     CAPTURE(system);
     const vec3 center = system == 0 ? vec3{-0.4, -0.4, -0.4} : vec3{};
-    const auto s = initial_condition(seed_for(system, 0, 0, 0), center, 0.01);
+    const auto s = initial_condition(seed_for(static_cast<map_family>(system), 0, 0, 0), center, 0.01);
     const auto a = analyze(stable[system], s, options());
-    REQUIRE(a.st == status::success);
+    REQUIRE(a.orbit_status == status::success);
     REQUIRE(classify(a, {}) == regime::regular);
     REQUIRE(a.lyapunov_exponents[0] < 0.);
   }
@@ -617,13 +627,13 @@ TEST_CASE("Stable fixed points are labelled regular", "[analysis]")
 TEST_CASE("Analysis reproduces the stable quadratic fixed point exponent and window", "[analysis]")
 {
   const auto m = quadratic(-0.06, 0.80);
-  const auto s = initial_condition(seed_for(0, 0, 0, 0), {0.3, 0.3, 0.3}, 0.01);
+  const auto s = initial_condition(seed_for(map_family::quadratic, 0, 0, 0), {0.3, 0.3, 0.3}, 0.01);
   auto opt = options(100000);
   opt.window_length = 64;
   opt.histogram_bins = 10;
   const auto labelled = label_orbit(m, s, opt, {});
   const auto &a = labelled.result;
-  REQUIRE(a.st == status::success);
+  REQUIRE(a.orbit_status == status::success);
   // Known-answer exponent log(0.9696192...) = -0.0308518663; requested margin is 1e-8.
   REQUIRE(a.lyapunov_exponents[0] == Catch::Approx(-0.0308518663).margin(1e-8));
   REQUIRE(a.window.size() == 64);
@@ -640,7 +650,7 @@ TEST_CASE("Analysis reproduces the stable quadratic fixed point exponent and win
 TEST_CASE("Two unstable directions need only beta2 for hyperbolic classification", "[analysis]")
 {
   analysis a{};
-  a.st = status::success;
+  a.orbit_status = status::success;
   a.lyapunov_exponents = {0.01, 0.0095, -0.37};
   a.min_beta2 = 0.1;
   REQUIRE(classify(a, {}) == regime::hyperbolic);
@@ -648,8 +658,8 @@ TEST_CASE("Two unstable directions need only beta2 for hyperbolic classification
 
 TEST_CASE("Analysis starting near a saddle is not mistaken for a fixed point", "[analysis]")
 {
-  const auto a = analyze(cubic(-0.9, 0.9), {1e-13, 1e-13, 1e-13}, analysis_options{});
-  REQUIRE(a.st == status::success);
+  const auto a = analyze(reference_maps[1], {1e-13, 1e-13, 1e-13}, analysis_options{});
+  REQUIRE(a.orbit_status == status::success);
 }
 
 TEST_CASE("Analysis options validation names invalid fields", "[analysis]")
@@ -699,10 +709,10 @@ TEST_CASE("Analysis options validation names invalid fields", "[analysis]")
 
 TEST_CASE("Reference analyses classify as pseudohyperbolic", "[analysis]")
 {
-  for (std::uint64_t system = 0; system < maps.size(); ++system)
+  for (std::uint64_t system = 0; system < reference_maps.size(); ++system)
   {
     CAPTURE(system);
-    const auto a = analyze(maps[system], start(system, 0, maps[system]), options());
+    const auto a = analyze(reference_maps[system], reference_start(static_cast<map_family>(system), 0), options());
     require_success(a);
     REQUIRE(classify(a, {}) == regime::pseudohyperbolic);
   }
@@ -710,11 +720,11 @@ TEST_CASE("Reference analyses classify as pseudohyperbolic", "[analysis]")
 
 TEST_CASE("Reference angles and regimes reproduce over eight attempts", "[analysis][slow]")
 {
-  for (std::uint64_t system = 0; system < maps.size(); ++system)
+  for (std::uint64_t system = 0; system < reference_maps.size(); ++system)
     for (std::uint64_t attempt = 0; attempt < 8; ++attempt)
     {
       CAPTURE(system, attempt);
-      const auto a = analyze(maps[system], start(system, attempt, maps[system]), options(1000000));
+      const auto a = analyze(reference_maps[system], reference_start(static_cast<map_family>(system), attempt), options(1000000));
       require_success(a);
       INFO(std::setprecision(17) << "beta1=" << *a.min_beta1 << ", beta2=" << *a.min_beta2);
       if (system == 0)
@@ -741,10 +751,10 @@ TEST_CASE("Cubic Fig 9 reference has tangencies and classifies as chaotic", "[an
   for (std::uint64_t attempt = 0; attempt < 8; ++attempt)
   {
     CAPTURE(attempt);
-    const auto a = analyze(m, start(1, attempt, m), options(1000000));
+    const auto a = analyze(m, reference_start(map_family::cubic, attempt), options(1000000));
     require_success(a);
     INFO(std::setprecision(17) << "beta2=" << *a.min_beta2);
-    // Measured beta2 at most 6e-5 for Chaos 2022 Fig. 9; requested bound 1e-4.
+    // The map parameters come from Fig. 9 of the twins paper (Chaos 2022). Measured beta2 is at most 6e-5.
     REQUIRE(*a.min_beta2 < 1e-4);
     REQUIRE(classify(a, {}) == regime::chaotic);
   }
@@ -752,25 +762,20 @@ TEST_CASE("Cubic Fig 9 reference has tangencies and classifies as chaotic", "[an
 
 TEST_CASE("Analysis samples angles at the first measured point", "[analysis]")
 {
-  const auto &m = maps[0];
-  auto s = start(0, 0, m);
+  const auto &m = reference_maps[0];
+  auto s = reference_start(map_family::quadratic, 0);
   analysis_options opt;
   opt.n_steps = opt.segment = 1;
   REQUIRE(transient(m, s, opt.n_transient) == status::success);
   vec3 e_u{1. / 3., 2. / 3., 2. / 3.};
   vec3 n_cu{2. / 3., 1. / 3., -2. / 3.};
-  const auto normalize = [](vec3 v)
-  {
-    const double norm = std::sqrt(dot(v, v));
-    for (auto &c : v)
-      c /= norm;
-    return v;
-  };
   for (std::int64_t i = 0; i < opt.n_relax; ++i)
   {
     const auto j = m.jacobian(s);
-    e_u = normalize(m.apply_J(j, e_u));
-    n_cu = normalize(m.apply_JinvT(j, n_cu));
+    e_u = m.apply_J(j, e_u);
+    normalize(e_u);
+    n_cu = m.apply_JinvT(j, n_cu);
+    normalize(n_cu);
     s = m.step(s);
   }
   std::vector<jac> jacobians;
@@ -783,12 +788,14 @@ TEST_CASE("Analysis samples angles at the first measured point", "[analysis]")
   vec3 n_cs{1. / 3., 2. / 3., 2. / 3.};
   for (auto it = jacobians.rbegin(); it != jacobians.rend(); ++it)
   {
-    e_ss = normalize(m.apply_Jinv(*it, e_ss));
-    n_cs = normalize(m.apply_JT(*it, n_cs));
+    e_ss = m.apply_Jinv(*it, e_ss);
+    normalize(e_ss);
+    n_cs = m.apply_JT(*it, n_cs);
+    normalize(n_cs);
   }
   const double beta1 = std::asin(std::abs(dot(e_u, n_cs)));
   const double beta2 = std::asin(std::abs(dot(n_cu, e_ss)));
-  const auto a = analyze(m, start(0, 0, m), opt);
+  const auto a = analyze(m, reference_start(map_family::quadratic, 0), opt);
   require_success(a);
   REQUIRE_FALSE(a.min_beta2_prefix.has_value());
   INFO(std::setprecision(17) << "beta1=" << *a.min_beta1 << ", expected=" << beta1 << ", beta2=" << *a.min_beta2 << ", expected=" << beta2);
@@ -800,7 +807,7 @@ TEST_CASE("Analysis samples angles at the first measured point", "[analysis]")
 TEST_CASE("Confirmation rejects a provisional pseudohyperbolic Fig 9 orbit", "[analysis][slow]")
 {
   const auto m = cubic(-0.92, 0.9);
-  const auto s = initial_condition(seed_for(1, 0, 0, 25), {0., 0., 0.}, 0.01);
+  const auto s = reference_start(map_family::cubic, 25);
   const analysis_options opt;
   const label_options lab;
   const auto short_run = analyze(m, s, opt);
@@ -817,10 +824,11 @@ TEST_CASE("Confirmation rejects a provisional pseudohyperbolic Fig 9 orbit", "[a
 
 TEST_CASE("Confirmation preserves both reference pseudohyperbolic labels", "[analysis][slow]")
 {
-  for (std::uint64_t system = 0; system < maps.size(); ++system)
+  for (std::uint64_t system = 0; system < reference_maps.size(); ++system)
   {
     CAPTURE(system);
-    const auto confirmed = label_orbit(maps[system], start(system, 0, maps[system]), analysis_options{}, label_options{});
+    const auto confirmed =
+        label_orbit(reference_maps[system], reference_start(static_cast<map_family>(system), 0), analysis_options{}, label_options{});
     require_success(confirmed.result);
     INFO(std::setprecision(17) << "confirmed beta2=" << *confirmed.result.min_beta2);
     REQUIRE(confirmed.label == regime::pseudohyperbolic);
@@ -829,8 +837,8 @@ TEST_CASE("Confirmation preserves both reference pseudohyperbolic labels", "[ana
 
 TEST_CASE("Disabling confirmation preserves the initial analysis exactly", "[analysis]")
 {
-  const auto &m = maps[0];
-  const auto s = start(0, 0, m);
+  const auto &m = reference_maps[0];
+  const auto s = reference_start(map_family::quadratic, 0);
   const auto opt = options(100000);
   label_options lab;
   lab.confirm_steps = 0;
@@ -847,7 +855,7 @@ TEST_CASE("Disabling confirmation preserves the initial analysis exactly", "[ana
 TEST_CASE("Hyperbolic confirmation uses the custom horizon and can change the label", "[analysis]")
 {
   const auto m = cubic(-0.92, 0.9);
-  const auto s = initial_condition(seed_for(1, 0, 0, 1), {0., 0., 0.}, 0.01);
+  const auto s = reference_start(map_family::cubic, 1);
   auto opt = options(10000);
   opt.histogram_bins = 1000;
   label_options lab;
@@ -867,8 +875,8 @@ TEST_CASE("Hyperbolic confirmation uses the custom horizon and can change the la
 
 TEST_CASE("Pseudohyperbolic confirmation uses the custom horizon", "[analysis]")
 {
-  const auto &m = maps[0];
-  const auto s = start(0, 0, m);
+  const auto &m = reference_maps[0];
+  const auto s = reference_start(map_family::quadratic, 0);
   auto opt = options(100000);
   opt.histogram_bins = 1000;
   label_options lab;
@@ -899,7 +907,7 @@ TEST_CASE("Area drift distinguishes the confirmed quadratic reference orbits", "
       CAPTURE(i);
       const auto &area = confirmed.area_checks[i];
       REQUIRE(area.has_value());
-      CHECK(area->epsilon == lab.area_margins[i] * abar);
+      CHECK(area->margin == lab.area_margin_fractions[i] * abar);
       CHECK(area->gap.final - area->gap.prefix == drifts[i]);
     }
     INFO("beta2_unresolved = " << (confirmed.beta2_unresolved ? (*confirmed.beta2_unresolved ? "true" : "false") : "null"));

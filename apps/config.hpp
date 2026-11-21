@@ -31,7 +31,7 @@ namespace henon_data
 
   struct config
   {
-    std::string family; // "quadratic" or "cubic"
+    map_family family;
     double B;
     axis x, y;
     std::int64_t attempts; // runs per pixel, attempt = 0 .. attempts - 1
@@ -134,7 +134,7 @@ namespace henon_data
     check_keys(grid, "grid", {"x", "y", "attempts", "delta"});
     const auto &analysis_table = table_at(root, "analysis");
     check_keys(analysis_table, "analysis", {"n_transient", "n_relax", "n_steps", "segment", "angles", "histogram_bins", "window_length"},
-               {"sv_gap_window"});
+               {"sv_gap_product_steps"});
     const auto &labels = table_at(root, "labels");
     check_keys(labels, "labels", {"le_zero", "beta_min", "confirm_steps"},
                {"area_margins", "area_margin_decide", "area_drift_min", "beta2_fall_ratio"});
@@ -142,16 +142,22 @@ namespace henon_data
     check_keys(output, "output", {"directory", "chunk_pixels"});
 
     config c{};
-    c.family = value<std::string>(map, "family", "map");
-    if (c.family != "quadratic" && c.family != "cubic")
+    const auto family = value<std::string>(map, "family", "map");
+    if (family == "quadratic")
+      c.family = map_family::quadratic;
+    else if (family == "cubic")
+      c.family = map_family::cubic;
+    else
       throw std::runtime_error("map.family must be quadratic or cubic");
     c.B = value<double>(map, "B", "map");
-    if (!std::isfinite(c.B) || c.B == 0.)
-      throw std::runtime_error("map.B must be finite and nonzero");
+    // Smaller abs(B) makes 1/B large and can cause the inverse-transpose product to overflow in one step.
+    // Useful maps of both families stay outside this range.
+    if (!std::isfinite(c.B) || std::abs(c.B) < 1e-6)
+      throw std::runtime_error("map.B must be finite with abs(B) >= 1e-6");
     c.x = read_axis(grid, "x");
     c.y = read_axis(grid, "y");
     const auto valid_axis = [&](const axis &a)
-    { return c.family == "quadratic" ? (a.name == "M1" || a.name == "M2") : (a.name == "A" || a.name == "C"); };
+    { return c.family == map_family::quadratic ? (a.name == "M1" || a.name == "M2") : (a.name == "A" || a.name == "C"); };
     if (!valid_axis(c.x))
       throw std::runtime_error("grid.x.name is not a parameter of map.family");
     if (!valid_axis(c.y))
@@ -176,8 +182,8 @@ namespace henon_data
       throw std::runtime_error("analysis.histogram_bins must fit a nonnegative size_t");
     a.histogram_bins = static_cast<std::size_t>(bins);
     a.window_length = value<std::int64_t>(analysis_table, "window_length", "analysis");
-    if (analysis_table.contains("sv_gap_window"))
-      a.sv_gap_window = value<std::int64_t>(analysis_table, "sv_gap_window", "analysis");
+    if (analysis_table.contains("sv_gap_product_steps"))
+      a.sv_gap_product_steps = value<std::int64_t>(analysis_table, "sv_gap_product_steps", "analysis");
     if (const auto message = validate(a); !message.empty())
       throw std::runtime_error(message);
 
@@ -195,19 +201,19 @@ namespace henon_data
       const auto *margins = node->as_array();
       if (!margins || margins->empty())
         throw std::runtime_error("labels.area_margins must be a nonempty array");
-      c.labels.area_margins.clear();
+      c.labels.area_margin_fractions.clear();
       for (const auto &entry : *margins)
       {
         const auto fraction = entry.value<double>();
         if ((!entry.is_integer() && !entry.is_floating_point()) || !fraction || !std::isfinite(*fraction) || *fraction < 0. ||
-            (!c.labels.area_margins.empty() && *fraction <= c.labels.area_margins.back()))
+            (!c.labels.area_margin_fractions.empty() && *fraction <= c.labels.area_margin_fractions.back()))
           throw std::runtime_error("labels.area_margins must be finite, nonnegative, and strictly increasing");
-        c.labels.area_margins.push_back(*fraction);
+        c.labels.area_margin_fractions.push_back(*fraction);
       }
     }
     if (labels.contains("area_margin_decide"))
       c.labels.area_margin_decide = value<double>(labels, "area_margin_decide", "labels");
-    if (std::ranges::find(c.labels.area_margins, c.labels.area_margin_decide) == c.labels.area_margins.end())
+    if (std::ranges::find(c.labels.area_margin_fractions, c.labels.area_margin_decide) == c.labels.area_margin_fractions.end())
       throw std::runtime_error("labels.area_margin_decide must match an entry in labels.area_margins");
     if (labels.contains("area_drift_min"))
       c.labels.area_drift_min = value<std::int64_t>(labels, "area_drift_min", "labels");

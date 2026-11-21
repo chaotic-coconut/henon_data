@@ -31,35 +31,41 @@ namespace henon_data
     opt.n_steps = n_steps;
     opt.window_length = window_length;
     opt.histogram_bins = histogram_bins;
+    // The point tool computes angles for diagnostics. The histograms need these angles.
     opt.angles = true;
+    if (n_steps > 0 && opt.sv_gap_product_steps > prefix_steps(n_steps))
+      throw std::runtime_error("n_steps must be at least 10 * sv_gap_product_steps of the stored config");
     if (const auto message = validate(opt); !message.empty())
       throw std::runtime_error(message);
     constexpr auto int32_max = std::numeric_limits<std::int32_t>::max();
     if (window_length > int32_max || histogram_bins > static_cast<std::size_t>(int32_max))
       throw std::runtime_error("window_length or histogram_bins exceeds supported output dimensions");
     const auto task = make_task(cfg, i, j, attempt);
-    const auto initial_steps = cfg.analysis.n_steps;
-    const auto horizon = label_detail::label_horizon(initial_steps, cfg.labels);
-    const bool confirm_at_horizon = n_steps == horizon && horizon > initial_steps;
+    const auto pilot_steps = cfg.analysis.n_steps;
+    const auto horizon = label_detail::label_horizon(pilot_steps, cfg.labels);
+    // A request gets flags only at the label horizon H if the generator ran H for that pixel.
+    // See docs/ph-checks.md, section 5.
+    const bool confirm_at_horizon = n_steps == horizon && horizon > pilot_steps;
     const bool needs_pilot_for_margins =
-        n_steps > initial_steps && std::ranges::any_of(cfg.labels.area_margins, [](double fraction) { return fraction > 0.; });
-    bool decides_label = n_steps == horizon && horizon == initial_steps && cfg.analysis.angles;
-    std::optional<double> initial_mean;
-    // Without angles the generator cannot label a pilot PH or hyperbolic (both need min_beta1 or min_beta2), so it
-    // never confirmed this pixel and no positive margin can be derived: skip the pilot.
+        n_steps > pilot_steps && std::ranges::any_of(cfg.labels.area_margin_fractions, [](double fraction) { return fraction > 0.; });
+    bool decides_label = n_steps == horizon && horizon == pilot_steps && cfg.analysis.angles;
+    std::optional<double> pilot_area_rate;
+    // PH and hyperbolic pilot labels need an angle minimum. With angles off, the generator skips confirmation.
+    // In that case, the point tool skips the pilot and has no positive margin.
     if (cfg.analysis.angles && (confirm_at_horizon || needs_pilot_for_margins))
     {
-      auto initial_opt = cfg.analysis;
-      initial_opt.window_length = 0;
-      initial_opt.histogram_bins = 0;
-      initial_opt.sv_gap_window = 0;
-      const auto initial = label_detail::run_analysis(task.m, task.s0, std::move(initial_opt), cfg.labels, false);
-      if (label_detail::confirmation_candidate(initial.label))
+      auto pilot_options = cfg.analysis;
+      pilot_options.window_length = 0;
+      pilot_options.histogram_bins = 0;
+      pilot_options.sv_gap_product_steps = 0;
+      const auto pilot = label_detail::run_analysis(task.m, task.s0, std::move(pilot_options), cfg.labels, label_detail::run_role::pilot);
+      if (label_detail::confirmation_candidate(pilot.label))
       {
         decides_label = confirm_at_horizon;
-        initial_mean = label_detail::mean_area(initial.result);
+        pilot_area_rate = label_detail::area_growth_rate(pilot.result);
       }
     }
+    const auto role = decides_label ? label_detail::run_role::decides_label : label_detail::run_role::pilot;
     return {static_cast<std::int32_t>(i),
             static_cast<std::int32_t>(j),
             static_cast<std::int32_t>(attempt),
@@ -67,7 +73,7 @@ namespace henon_data
             task.y,
             task.seed,
             task.s0,
-            label_detail::run_analysis(task.m, task.s0, std::move(opt), cfg.labels, decides_label, initial_mean)};
+            label_detail::run_analysis(task.m, task.s0, std::move(opt), cfg.labels, role, pilot_area_rate)};
   }
   inline void write_point(const std::filesystem::path &run_dir, std::int64_t i, std::int64_t j, std::int64_t attempt, std::int64_t n_steps,
                           std::int64_t window_length, std::size_t histogram_bins, const std::filesystem::path &out_dir,
@@ -101,8 +107,8 @@ namespace henon_data
     output_cfg.analysis.histogram_bins = histogram_bins;
     output_cfg.analysis.angles = true;
     const auto metadata = make_metadata(output_cfg, build);
-    metadata->Append("point_request", std::format("i={},j={},attempt={},n_steps={},window_length={},histogram_bins={}", i, j, attempt,
-                                                  n_steps, window_length, histogram_bins));
+    metadata->Append("point_request", std::format("i={},j={},attempt={},n_steps={},window_length={},histogram_bins={},angles=true", i, j,
+                                                  attempt, n_steps, window_length, histogram_bins));
     const auto points = output_detail::points_batch(output_cfg, rows, metadata);
     const auto windows = output_detail::windows_batch(output_cfg, rows, metadata);
     std::filesystem::create_directories(out_dir);

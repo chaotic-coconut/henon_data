@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.29)
 project(henon_data LANGUAGES CXX)
 set(GIT_HASH "unknown" CACHE STRING "Git revision passed by the justfile")
 option(HENON_DATA_BUILD_APPS "Build the generator program" ON)
+option(HENON_DATA_NATIVE "Tune code for the build CPU" ON)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -16,7 +17,12 @@ target_compile_features(henon_data INTERFACE cxx_std_20)
 target_include_directories(henon_data INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # -ffp-contract=off is part of the numerical contract: the header code compiles in the consumer,
 # and reproducible orbits depend on it.
-target_compile_options(henon_data INTERFACE -march=native -ffp-contract=off)
+if(HENON_DATA_NATIVE)
+    # On this toolchain, native tuning changes speed only for quad_test.
+    # With -ffp-contract=off and fast math disabled, the floating-point operations stay the same.
+    target_compile_options(henon_data INTERFACE -march=native)
+endif()
+target_compile_options(henon_data INTERFACE -ffp-contract=off)
 
 include(CTest)
 if(BUILD_TESTING)

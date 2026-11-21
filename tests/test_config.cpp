@@ -53,7 +53,7 @@ chunk_pixels = 100
 TEST_CASE("Configuration parses every required field and preserves the input", "[config]")
 {
   const auto c = parse_config(base);
-  REQUIRE(c.family == "quadratic");
+  REQUIRE(c.family == map_family::quadratic);
   REQUIRE(c.B == 0.7);
   REQUIRE(c.x.name == "M1");
   REQUIRE(c.x.min == -0.06);
@@ -72,11 +72,11 @@ TEST_CASE("Configuration parses every required field and preserves the input", "
   REQUIRE(c.analysis.angles);
   REQUIRE(c.analysis.histogram_bins == 64);
   REQUIRE(c.analysis.window_length == 4096);
-  REQUIRE(c.analysis.sv_gap_window == 0);
+  REQUIRE(c.analysis.sv_gap_product_steps == 0);
   REQUIRE(c.labels.le_zero == 2e-3);
   REQUIRE(c.labels.beta_min == 5e-5);
   REQUIRE(c.labels.confirm_steps == 3000000);
-  REQUIRE(c.labels.area_margins == std::vector{0.0, 0.125, 0.25});
+  REQUIRE(c.labels.area_margin_fractions == std::vector{0.0, 0.125, 0.25});
   REQUIRE(c.labels.area_margin_decide == 0.25);
   REQUIRE(c.labels.area_drift_min == 3);
   REQUIRE(c.labels.beta2_fall_ratio == 0.8);
@@ -102,8 +102,8 @@ TEST_CASE("Configuration rejects invalid keys types and values", "[config]")
       {"[analysis]", "[analysis]\nn_step = 100000", "analysis.n_step"},
       {"n_steps = 100000", "n_steps = 1e5", "analysis.n_steps"},
       {"angles = true", "angles = 1", "analysis.angles"},
-      {"[analysis]", "[analysis]\nsv_gap_window = 1", "sv_gap_window"},
-      {"[analysis]", "[analysis]\nsv_gap_window = 10001", "sv_gap_window"},
+      {"[analysis]", "[analysis]\nsv_gap_product_steps = 1", "sv_gap_product_steps"},
+      {"[analysis]", "[analysis]\nsv_gap_product_steps = 10001", "sv_gap_product_steps"},
       {"family = \"quadratic\"", "family = \"lorenz\"", "map.family"},
       {"name = \"M1\"", "name = \"A\"", "grid.x.name"},
       {"name = \"M2\"", "name = \"M1\"", "grid.y.name"},
@@ -112,6 +112,7 @@ TEST_CASE("Configuration rejects invalid keys types and values", "[config]")
       {"attempts = 2", "attempts = 0", "grid.attempts"},
       {"delta = 0.01", "delta = 0", "grid.delta"},
       {"B = 0.7", "B = 0", "map.B"},
+      {"B = 0.7", "B = 1e-7", "map.B"},
       {"chunk_pixels = 100", "chunk_pixels = 0", "output.chunk_pixels"},
       {"n_relax = 15000", "n_relax = 9999", "n_relax must be >= 10000"},
       {"confirm_steps = 3000000", "confirm_steps = 50000", "labels.confirm_steps"},
@@ -206,7 +207,7 @@ TEST_CASE("Cubic configuration accepts both axis name orders", "[config]")
   replace("y = { name = \"M2\", min = 0.80, max = 0.90, n = 17 }", "y = { name = \"C\", min = 0.8, max = 1.0, n = 17 }");
   const auto check = [](const config &c, std::string_view x_name, std::string_view y_name)
   {
-    REQUIRE(c.family == "cubic");
+    REQUIRE(c.family == map_family::cubic);
     REQUIRE(c.x.name == x_name);
     REQUIRE(c.x.min == -1.0);
     REQUIRE(c.x.max == -0.8);

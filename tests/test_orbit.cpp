@@ -1,5 +1,6 @@
+#include "reference.hpp"
+
 #include <henon_data/orbit.hpp>
-#include <henon_data/seed.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -11,19 +12,13 @@
 namespace
 {
   using namespace henon_data;
-  constexpr auto reference = quadratic(-0.02, 0.85);
-
-  vec3 start(std::uint64_t k = 0)
-  {
-    const double kappa = reference.B + reference.M2 - 1.;
-    const double zp = (kappa + std::sqrt(kappa * kappa + 4. * reference.M1)) / 2.;
-    return initial_condition(seed_for(0, 0, 0, k), {zp, zp, zp}, 0.01);
-  }
+  using test_reference::reference_start;
+  constexpr const auto &reference = test_reference::reference_maps[0];
 } // namespace
 
 TEST_CASE("Transient matches manual steps exactly", "[orbit]")
 {
-  auto s = start();
+  auto s = reference_start(map_family::quadratic);
   auto manual = s;
   for (int i = 0; i < 1000; ++i)
     manual = reference.step(manual);
@@ -33,7 +28,7 @@ TEST_CASE("Transient matches manual steps exactly", "[orbit]")
 
 TEST_CASE("Record stores z after each step exactly", "[orbit]")
 {
-  auto s = start();
+  auto s = reference_start(map_family::quadratic);
   auto manual = s;
   std::array<float, 4096> out{};
   REQUIRE(record(reference, s, out) == status::success);
@@ -47,7 +42,7 @@ TEST_CASE("Record stores z after each step exactly", "[orbit]")
 
 TEST_CASE("Record leaves state at the last recorded sample", "[orbit]")
 {
-  auto s = start();
+  auto s = reference_start(map_family::quadratic);
   std::array<float, 4096> out{};
   REQUIRE(record(reference, s, out) == status::success);
   REQUIRE(static_cast<float>(s[2]) == out.back());
@@ -55,7 +50,7 @@ TEST_CASE("Record leaves state at the last recorded sample", "[orbit]")
 
 TEST_CASE("Split record windows match a single window exactly", "[orbit]")
 {
-  auto whole_state = start();
+  auto whole_state = reference_start(map_family::quadratic);
   auto split_state = whole_state;
   std::array<float, 4096> whole{}, split{};
   REQUIRE(record(reference, whole_state, whole) == status::success);
@@ -85,8 +80,8 @@ TEST_CASE("Orbit operations treat NaN as escape", "[orbit]")
 
 TEST_CASE("Identical seeds produce identical recorded windows", "[orbit]")
 {
-  auto a = start(7);
-  auto b = start(7);
+  auto a = reference_start(map_family::quadratic, 7);
+  auto b = reference_start(map_family::quadratic, 7);
   REQUIRE(transient(reference, a, 10000) == status::success);
   REQUIRE(transient(reference, b, 10000) == status::success);
   std::array<float, 4096> first{}, second{};
@@ -101,7 +96,7 @@ TEST_CASE("Quadratic reference has zero escapes over 1000 seeds", "[orbit][slow]
   for (std::uint64_t k = 0; k < 1000; ++k)
   {
     CAPTURE(k);
-    auto s = start(k);
+    auto s = reference_start(map_family::quadratic, k);
     REQUIRE(transient(reference, s, 10000) == status::success);
   }
 }

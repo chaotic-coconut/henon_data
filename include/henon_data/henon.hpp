@@ -1,18 +1,32 @@
 #pragma once
 
+#include <cmath>
+#include <cstdint>
 #include <limits>
+#include <optional>
 
 #include "henon_data/utils.hpp"
 
 namespace henon_data
 {
+  enum class map_family : std::uint8_t
+  {
+    quadratic = 0,
+    cubic = 1
+  };
+
+  // J = [[0, 1, 0], [0, 0, 1], [B, c, d]]. The map changes only the last row.
+  // c = derivative of z' with respect to y. d = derivative of z' with respect to z.
+  // det J = B.
   struct jac
   {
     double c, d;
   };
 
+  // x' = y, y' = z, z' = M1 + B x + M2 y + A z + p z^2 + q y^2 z + r z^3.
   struct henon_map
   {
+    // The factories set B. NaN marks a map without a valid B.
     double M1 = 0., M2 = 0., A = 0., B = std::numeric_limits<double>::quiet_NaN(), p = 0., q = 0., r = 0.;
 
     constexpr vec3 step(const vec3 &v) const
@@ -37,8 +51,25 @@ namespace henon_data
     }
   };
 
+  // p = -1 gives z' = M1 + B x + M2 y - z^2.
   constexpr henon_map quadratic(double M1, double M2, double B = .7) { return {.M1 = M1, .M2 = M2, .B = B, .p = -1.}; }
 
+  // kappa is the coefficient in the quadratic fixed-point equation z^2 - kappa z - M1 = 0.
+  constexpr double quadratic_kappa(const henon_map &m) { return m.B + m.M2 - 1.; }
+
+  // The quadratic fixed point uses the larger real root.
+  inline std::optional<double> quadratic_fixed_point(const henon_map &m)
+  {
+    const double kappa = quadratic_kappa(m);
+    const double discriminant = kappa * kappa + 4. * m.M1;
+    if (discriminant >= 0.)
+      return (kappa + std::sqrt(discriminant)) / 2.;
+    return std::nullopt;
+  }
+
+  // z' = B x + C y + A z - 1.5 y^2 z + 2 z^3. The linear y coefficient C uses M2 and contributes to c.
+  // S. Gonchenko, E. Karatetskaia, A. Kazakov and V. Kruglov, "Conjoined Lorenz twins -
+  // a new pseudohyperbolic attractor in three-dimensional maps and flows", Chaos 32 (2022).
   constexpr henon_map cubic(double A, double C, double B = .7) { return {.M2 = C, .A = A, .B = B, .q = -1.5, .r = 2}; }
 
 } // namespace henon_data

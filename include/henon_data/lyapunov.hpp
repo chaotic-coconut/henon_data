@@ -12,11 +12,12 @@ namespace henon_data
 {
   struct lyapunov_result
   {
-    status st;
+    status orbit_status;
     std::array<double, 3> lyapunov_exponents;
   };
 
-  // The exponents are returned in Gram-Schmidt order and are not sorted on purpose.
+  // The tests use this Gram-Schmidt method as a reference for analyze().
+  // Keep the exponents in Gram-Schmidt order.
   // From the generic starting frame this order is descending on chaotic orbits.
   // A result that is not descending means a special case (for example a fixed point
   // with nearly equal multipliers) or a bug. Sorting would hide it.
@@ -48,7 +49,7 @@ namespace henon_data
       }
 
       s = m.step(s);
-      if (!(std::abs(s[2]) < escape_limit))
+      if (escaped(s))
       {
         constexpr double nan = std::numeric_limits<double>::quiet_NaN();
         return {status::escaped, {nan, nan, nan}};

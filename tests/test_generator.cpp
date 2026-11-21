@@ -61,7 +61,7 @@ namespace
     return a;
   }
 
-  std::string small_config(const std::filesystem::path &directory, int attempts = 2, int confirm_steps = 0, int sv_gap_window = 0)
+  std::string small_config(const std::filesystem::path &directory, int attempts = 2, int confirm_steps = 0, int sv_gap_product_steps = 0)
   {
     std::ostringstream text;
     text << R"([map]
@@ -82,8 +82,8 @@ angles = true
 histogram_bins = 10
 window_length = 64
 )";
-    if (sv_gap_window != 0)
-      text << "sv_gap_window = " << sv_gap_window << '\n';
+    if (sv_gap_product_steps != 0)
+      text << "sv_gap_product_steps = " << sv_gap_product_steps << '\n';
     text << R"([labels]
 le_zero = 1e-3
 beta_min = 1e-4
@@ -96,13 +96,65 @@ chunk_pixels = 3
 )";
     return text.str();
   }
+
+  config horizon_config(const std::filesystem::path &directory, std::int64_t n_steps, std::int64_t confirm_steps, bool angles = true,
+                        std::string_view margins = "0")
+  {
+    return parse_config(std::format(R"([map]
+family = "quadratic"
+B = 0.7
+[grid]
+x = {{ name = "M1", min = -0.02, max = -0.01, n = 2 }}
+y = {{ name = "M2", min = 0.85, max = 0.86, n = 2 }}
+attempts = 1
+delta = 0.01
+[analysis]
+n_transient = 100000
+n_relax = 10000
+n_steps = {}
+segment = 1000000
+angles = {}
+histogram_bins = 0
+window_length = 64
+[labels]
+le_zero = 1e-3
+beta_min = 1e-4
+confirm_steps = {}
+area_margins = [{}]
+area_margin_decide = 0
+beta2_fall_ratio = 1
+[output]
+directory = "{}"
+chunk_pixels = 4
+)",
+                                    n_steps, angles, confirm_steps, margins, directory.generic_string()));
+  }
+
+  std::shared_ptr<arrow::Table> read_horizon_point(const std::filesystem::path &run_dir, std::int64_t steps,
+                                                   const std::filesystem::path &out_dir, const build_info &build, std::ostream &progress)
+  {
+    write_point(run_dir, 0, 0, 0, steps, 64, 0, out_dir, build, progress);
+    const auto points = read_table(out_dir / "points.parquet");
+    REQUIRE(points->num_rows() == 1);
+    REQUIRE(column<arrow::UInt8Array>(points, "regime")->Value(0) == std::to_underlying(regime::pseudohyperbolic));
+    CHECK(column<arrow::DoubleArray>(points, "min_beta2_prefix")->IsValid(0));
+    CHECK(column<arrow::Int64Array>(points, "area_gap_prefix_0")->IsValid(0));
+    CHECK(column<arrow::Int64Array>(points, "area_gap_final_0")->IsValid(0));
+    return points;
+  }
+
+  void require_null_flags(const std::shared_ptr<arrow::Table> &points)
+  {
+    CHECK(column<arrow::BooleanArray>(points, "beta2_unresolved")->IsNull(0));
+    CHECK(column<arrow::BooleanArray>(points, "area_drift")->IsNull(0));
+  }
 } // namespace
 
 TEST_CASE("Generator maps parameters by axis name in either order", "[generator]")
 {
   config cfg{};
   cfg.B = 0.7;
-  cfg.family = "quadratic";
+  cfg.family = map_family::quadratic;
   cfg.x.name = "M1";
   cfg.y.name = "M2";
   auto m = map_at(cfg, -0.02, 0.85);
@@ -113,7 +165,7 @@ TEST_CASE("Generator maps parameters by axis name in either order", "[generator]
   m = map_at(cfg, 0.85, -0.02);
   REQUIRE(m.M1 == -0.02);
   REQUIRE(m.M2 == 0.85);
-  cfg.family = "cubic";
+  cfg.family = map_family::cubic;
   cfg.x.name = "A";
   cfg.y.name = "C";
   m = map_at(cfg, -0.9, 0.9);
@@ -126,25 +178,35 @@ TEST_CASE("Generator maps parameters by axis name in either order", "[generator]
   REQUIRE(m.M2 == 0.9);
 }
 
-TEST_CASE("Generator centers use the attracting quadratic fixed point and cubic origin", "[generator]")
+TEST_CASE("Generator centers use the larger quadratic fixed point and the cubic origin", "[generator]")
 {
   config cfg{};
-  cfg.family = "quadratic";
+  cfg.family = map_family::quadratic;
   const auto s = center(cfg, quadratic(-0.02, 0.85));
   for (double c : s)
   {
     // Reference fixed point rounded to seven decimal places; requested tolerance is 1e-6.
     REQUIRE_THAT(c, Catch::Matchers::WithinAbs(0.5108495, 1e-6));
   }
-  cfg.family = "cubic";
+  const auto without_fixed_point = quadratic(-1., 0.85, 0.7);
+  REQUIRE_FALSE(quadratic_fixed_point(without_fixed_point).has_value());
+  CHECK_THAT(center(cfg, without_fixed_point)[2], Catch::Matchers::WithinAbs(0.275, 1e-15));
+  cfg.family = map_family::cubic;
   REQUIRE(center(cfg, cubic(-0.9, 0.9)) == vec3{});
 }
 
 TEST_CASE("Generator example configurations load", "[generator]")
 {
   const auto root = std::filesystem::path(__FILE__).parent_path().parent_path();
-  REQUIRE(load_config(root / "configs/quad_test.toml").family == "quadratic");
-  REQUIRE(load_config(root / "configs/twins_test.toml").family == "cubic");
+  std::size_t loaded = 0;
+  for (const auto &entry : std::filesystem::directory_iterator(root / "configs"))
+    if (entry.is_regular_file() && entry.path().extension() == ".toml")
+    {
+      CAPTURE(entry.path());
+      REQUIRE_NOTHROW(load_config(entry.path()));
+      ++loaded;
+    }
+  REQUIRE(loaded > 0);
 }
 
 TEST_CASE("Generator writes deterministic resumable Parquet chunks", "[generator]")
@@ -188,8 +250,9 @@ TEST_CASE("Generator writes deterministic resumable Parquet chunks", "[generator
       REQUIRE(unwrap(md->Get("build_type")) == build.build_type);
       REQUIRE(unwrap(md->Get("regime_names")) == "0:escaped,1:regular,2:chaotic,3:pseudohyperbolic,4:hyperbolic");
       REQUIRE(unwrap(md->Get("status_names")) == "0:success,1:escaped");
-      REQUIRE(unwrap(md->Get("ph_checks")) ==
-              R"({"area_margins":[0, 0.125, 0.25],"area_margin_decide":0.25,"area_drift_min":3,"beta2_fall_ratio":0.8,"sv_gap_window":0})");
+      REQUIRE(
+          unwrap(md->Get("ph_checks")) ==
+          R"({"area_margins":[0, 0.125, 0.25],"area_margin_decide":0.25,"area_drift_min":3,"beta2_fall_ratio":0.8,"sv_gap_product_steps":0})");
     }
     const auto statuses = column<arrow::UInt8Array>(p, "status");
     const auto regimes = column<arrow::UInt8Array>(p, "regime");
@@ -232,7 +295,7 @@ TEST_CASE("Generator writes deterministic resumable Parquet chunks", "[generator
         CHECK(beta2_unresolved->Value(row) ==
               (std::sin(beta2->Value(row)) < cfg.labels.beta2_fall_ratio * std::sin(beta2_prefix->Value(row))));
       }
-      for (std::size_t m = 0; m < cfg.labels.area_margins.size(); ++m)
+      for (std::size_t m = 0; m < cfg.labels.area_margin_fractions.size(); ++m)
       {
         CAPTURE(m);
         const auto eps = column<arrow::DoubleArray>(p, std::format("area_eps_{}", m));
@@ -431,7 +494,7 @@ TEST_CASE("Point recomputation reproduces stored tasks and supplies extra histog
       const auto &a = task.labelled.result;
       REQUIRE(task.labelled.n_steps == steps);
       REQUIRE(task.seed == column<arrow::UInt64Array>(points, "seed")->Value(row));
-      REQUIRE(std::to_underlying(a.st) == column<arrow::UInt8Array>(points, "status")->Value(row));
+      REQUIRE(std::to_underlying(a.orbit_status) == column<arrow::UInt8Array>(points, "status")->Value(row));
       REQUIRE(std::to_underlying(task.labelled.label) == column<arrow::UInt8Array>(points, "regime")->Value(row));
       for (const auto [c, name] : std::array{"le1", "le2", "le3"} | std::views::enumerate)
         equal_double(a.lyapunov_exponents[c], column<arrow::DoubleArray>(points, name)->Value(row));
@@ -440,7 +503,7 @@ TEST_CASE("Point recomputation reproduces stored tasks and supplies extra histog
       equal_double(a.min_beta2.value_or(nan), column<arrow::DoubleArray>(points, "min_beta2")->Value(row));
       REQUIRE_FALSE(a.beta1_histogram.has_value());
       REQUIRE_FALSE(a.beta2_histogram.has_value());
-      if (a.st == status::success)
+      if (a.orbit_status == status::success)
       {
         REQUIRE(column<arrow::Int32Array>(windows, "i")->Value(window_row) == i);
         REQUIRE(column<arrow::Int32Array>(windows, "j")->Value(window_row) == j);
@@ -491,7 +554,7 @@ TEST_CASE("Point recomputation reproduces stored tasks and supplies extra histog
         }
         std::ostringstream request;
         request << "i=" << i << ",j=" << j << ",attempt=" << attempt << ",n_steps=" << steps << ",window_length=" << requested_window
-                << ",histogram_bins=50";
+                << ",histogram_bins=50,angles=true";
         for (const auto &table : {extra_points, extra_windows})
         {
           const auto metadata = table->schema()->metadata();
@@ -507,39 +570,16 @@ TEST_CASE("Point recomputation reproduces stored tasks and supplies extra histog
   }
   REQUIRE(checked_rows == 8);
   REQUIRE(checked_histograms);
+}
 
-  const auto horizon_config = [](const std::filesystem::path &directory, std::int64_t n_steps, std::int64_t confirm_steps,
-                                 bool angles = true, std::string_view margins = "0")
-  {
-    return parse_config(std::format(R"([map]
-family = "quadratic"
-B = 0.7
-[grid]
-x = {{ name = "M1", min = -0.02, max = -0.01, n = 2 }}
-y = {{ name = "M2", min = 0.85, max = 0.86, n = 2 }}
-attempts = 1
-delta = 0.01
-[analysis]
-n_transient = 100000
-n_relax = 10000
-n_steps = {}
-segment = 1000000
-angles = {}
-histogram_bins = 0
-window_length = 64
-[labels]
-le_zero = 1e-3
-beta_min = 1e-4
-confirm_steps = {}
-area_margins = [{}]
-area_margin_decide = 0
-beta2_fall_ratio = 1
-[output]
-directory = "{}"
-chunk_pixels = 4
-)",
-                                    n_steps, angles, confirm_steps, margins, directory.generic_string()));
-  };
+TEST_CASE("Point flags follow the label horizon", "[generator]")
+{
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("henon-point-horizon-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  REQUIRE(std::filesystem::create_directory(root));
+  const temporary_directory cleanup{root};
+  const build_info build{"test-hash", "test-compiler", "Release"};
+  std::ostringstream progress;
   const auto direct_dir = root / "direct";
   const auto direct_cfg = horizon_config(direct_dir, 1000000, 0);
   const auto input = make_task(direct_cfg, 0, 0, 0);
@@ -552,7 +592,7 @@ chunk_pixels = 4
   CHECK(direct.area_drift == false);
 
   auto positive_only = direct_cfg.labels;
-  positive_only.area_margins = {0.125};
+  positive_only.area_margin_fractions = {0.125};
   positive_only.area_margin_decide = 0.125;
   const auto no_zero = label_orbit(input.m, input.s0, direct_cfg.analysis, positive_only);
   CHECK(no_zero.result.area_gaps.empty());
@@ -562,19 +602,8 @@ chunk_pixels = 4
   const auto confirmed_dir = root / "confirmed";
   const auto confirmed_cfg = horizon_config(confirmed_dir, 100000, 1000000);
   REQUIRE(run(confirmed_cfg, build, progress).chunks_computed == 1);
-  const auto read_point = [&](const std::filesystem::path &run_dir, std::int64_t steps, const std::filesystem::path &out_dir)
-  {
-    write_point(run_dir, 0, 0, 0, steps, 64, 0, out_dir, build, progress);
-    const auto points = read_table(out_dir / "points.parquet");
-    REQUIRE(points->num_rows() == 1);
-    REQUIRE(column<arrow::UInt8Array>(points, "regime")->Value(0) == std::to_underlying(regime::pseudohyperbolic));
-    CHECK(column<arrow::DoubleArray>(points, "min_beta2_prefix")->IsValid(0));
-    CHECK(column<arrow::Int64Array>(points, "area_gap_prefix_0")->IsValid(0));
-    CHECK(column<arrow::Int64Array>(points, "area_gap_final_0")->IsValid(0));
-    return points;
-  };
   REQUIRE(run(direct_cfg, build, progress).chunks_computed == 1);
-  const auto direct_point = read_point(direct_dir, 1000000, root / "direct-point");
+  const auto direct_point = read_horizon_point(direct_dir, 1000000, root / "direct-point", build, progress);
   const auto direct_beta2_unresolved = column<arrow::BooleanArray>(direct_point, "beta2_unresolved");
   const auto direct_area_drift = column<arrow::BooleanArray>(direct_point, "area_drift");
   REQUIRE(direct_beta2_unresolved->IsValid(0));
@@ -584,17 +613,12 @@ chunk_pixels = 4
   const auto stored_direct = read_table(direct_dir / "points/part-00000.parquet")->Slice(0, 1);
   CHECK(direct_point->Equals(*stored_direct, false, arrow::EqualOptions::Defaults().nans_equal(true)));
 
-  const auto require_null_flags = [](const auto &points)
-  {
-    CHECK(column<arrow::BooleanArray>(points, "beta2_unresolved")->IsNull(0));
-    CHECK(column<arrow::BooleanArray>(points, "area_drift")->IsNull(0));
-  };
-  require_null_flags(read_point(confirmed_dir, 500000, root / "partial-point"));
+  require_null_flags(read_horizon_point(confirmed_dir, 500000, root / "partial-point", build, progress));
 
   const auto positive_dir = root / "positive-margin";
   const auto positive_cfg = horizon_config(positive_dir, 100000, 1000000, true, "0, 0.25");
   REQUIRE(run(positive_cfg, build, progress).chunks_computed == 1);
-  const auto positive_partial = read_point(positive_dir, 500000, root / "positive-partial-point");
+  const auto positive_partial = read_horizon_point(positive_dir, 500000, root / "positive-partial-point", build, progress);
   require_null_flags(positive_partial);
   const auto positive_input = make_task(positive_cfg, 0, 0, 0);
   const auto pilot = analyze(positive_input.m, positive_input.s0, positive_cfg.analysis);
@@ -605,7 +629,7 @@ chunk_pixels = 4
   CHECK(column<arrow::Int64Array>(positive_partial, "area_gap_final_1")->IsValid(0));
 
   const auto stored_confirmation = read_table(confirmed_dir / "points/part-00000.parquet");
-  const auto replay = read_point(confirmed_dir, 1000000, root / "confirmed-point");
+  const auto replay = read_horizon_point(confirmed_dir, 1000000, root / "confirmed-point", build, progress);
   for (const auto name : {"beta2_unresolved", "area_drift"})
   {
     CAPTURE(name);
@@ -615,7 +639,16 @@ chunk_pixels = 4
     REQUIRE(actual->IsValid(0));
     CHECK(actual->Value(0) == expected->Value(0));
   }
+}
 
+TEST_CASE("Point flags are null when generation runs with angles off", "[generator]")
+{
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("henon-point-angles-off-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  REQUIRE(std::filesystem::create_directory(root));
+  const temporary_directory cleanup{root};
+  const build_info build{"test-hash", "test-compiler", "Release"};
+  std::ostringstream progress;
   for (const bool confirmation_on : {true, false})
   {
     CAPTURE(confirmation_on);
@@ -625,7 +658,7 @@ chunk_pixels = 4
     const auto stored = read_table(no_angles_dir / "points/part-00000.parquet");
     CHECK(column<arrow::Int64Array>(stored, "n_steps")->Value(0) == no_angles_cfg.analysis.n_steps);
     CHECK(column<arrow::UInt8Array>(stored, "regime")->Value(0) == std::to_underlying(regime::chaotic));
-    require_null_flags(read_point(no_angles_dir, 1000000, no_angles_dir / "point"));
+    require_null_flags(read_horizon_point(no_angles_dir, 1000000, no_angles_dir / "point", build, progress));
   }
 }
 
@@ -637,6 +670,8 @@ TEST_CASE("Points Parquet preserves both flag values and nulls", "[generator]")
   const temporary_directory cleanup{root};
   const auto cfg = parse_config(small_config(root));
   std::array<output_detail::task_result, 3> rows{};
+  for (auto &row : rows)
+    row.labelled.area_checks.resize(cfg.labels.area_margin_fractions.size());
   rows[0].labelled.beta2_unresolved = true;
   rows[0].labelled.area_drift = false;
   rows[1].labelled.beta2_unresolved = false;
@@ -662,12 +697,15 @@ TEST_CASE("Points Parquet preserves both flag values and nulls", "[generator]")
 
 TEST_CASE("Point recomputation rejects invalid indices and analysis options", "[generator]")
 {
-  const auto cfg = parse_config(small_config("unused"));
+  auto cfg = parse_config(small_config("unused"));
   for (const auto indices :
        std::array<std::array<std::int64_t, 3>, 6>{{{-1, 0, 0}, {2, 0, 0}, {0, -1, 0}, {0, 2, 0}, {0, 0, -1}, {0, 0, 2}}})
     REQUIRE_THROWS_AS(recompute_point(cfg, indices[0], indices[1], indices[2], 100000, 64, 0), std::out_of_range);
   REQUIRE_THROWS_AS(recompute_point(cfg, 0, 0, 0, 0, 0, 0), std::runtime_error);
+  REQUIRE_THROWS_WITH(recompute_point(cfg, 0, 0, 0, -10, 0, 0), "n_steps must be > 0");
   REQUIRE_THROWS_AS(recompute_point(cfg, 0, 0, 0, 100000, 100001, 0), std::runtime_error);
+  cfg.analysis.sv_gap_product_steps = 50;
+  REQUIRE_THROWS_WITH(recompute_point(cfg, 0, 0, 0, 400, 64, 0), "n_steps must be at least 10 * sv_gap_product_steps of the stored config");
 }
 
 TEST_CASE("Point output writes an empty windows table for an escaped orbit", "[generator]")
@@ -681,7 +719,10 @@ TEST_CASE("Point output writes an empty windows table for an escaped orbit", "[g
   cfg.y.min = 0.98;
   cfg.analysis.histogram_bins = 0;
   const std::array rows{recompute_point(cfg, 0, 0, 0, 100000, cfg.analysis.window_length, 0)};
-  REQUIRE(rows[0].labelled.result.st == status::escaped);
+  REQUIRE(rows[0].labelled.result.orbit_status == status::escaped);
+  const auto &checks = rows[0].labelled.area_checks;
+  REQUIRE(checks.size() == cfg.labels.area_margin_fractions.size());
+  CHECK(std::ranges::none_of(checks, [](const auto &check) { return check.has_value(); }));
   const auto metadata = make_metadata(cfg, {"test", "test", "Release"});
   output_detail::write_file(root / "points.parquet", *output_detail::points_batch(cfg, rows, metadata), false);
   output_detail::write_file(root / "windows.parquet", *output_detail::windows_batch(cfg, rows, metadata), true);

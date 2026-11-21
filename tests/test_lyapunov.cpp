@@ -1,3 +1,5 @@
+#include "reference.hpp"
+
 #include <henon_data/lyapunov.hpp>
 #include <henon_data/seed.hpp>
 #include <henon_data/utils.hpp>
@@ -13,22 +15,15 @@
 namespace
 {
   using namespace henon_data;
-  constexpr std::array references{quadratic(-0.02, 0.85), cubic(-0.9, 0.9)};
-
-  vec3 center(const henon_map &m, std::uint64_t system)
-  {
-    if (system == 1)
-      return {0., 0., 0.};
-    const double k = m.B + m.M2 - 1.;
-    const double zp = (k + std::sqrt(k * k + 4. * m.M1)) / 2.;
-    return {zp, zp, zp};
-  }
+  using test_reference::reference_center;
+  using test_reference::reference_maps;
+  using test_reference::reference_start;
 
   lyapunov_result standard_run(const henon_map &m, vec3 s, std::int64_t n)
   {
     REQUIRE(transient(m, s, 10000) == status::success);
     const auto result = lyapunov(m, s, 10000, n);
-    REQUIRE(result.st == status::success);
+    REQUIRE(result.orbit_status == status::success);
     return result;
   }
 
@@ -74,11 +69,11 @@ namespace
 
 TEST_CASE("Lyapunov sums equal log determinant for both references", "[lyapunov]")
 {
-  for (std::uint64_t system = 0; system < references.size(); ++system)
+  for (std::uint64_t system = 0; system < reference_maps.size(); ++system)
   {
     CAPTURE(system);
-    const auto &m = references[system];
-    const auto s = initial_condition(seed_for(system, 0, 0, 0), center(m, system), 0.01);
+    const auto &m = reference_maps[system];
+    const auto s = reference_start(static_cast<map_family>(system));
     const auto l = standard_run(m, s, 100000).lyapunov_exponents;
     const double sum = l[0] + l[1] + l[2];
     INFO(std::setprecision(17) << "sum=" << sum << ", log(B)=" << std::log(0.7));
@@ -93,13 +88,13 @@ TEST_CASE("Stable fixed points have the analytic Lyapunov spectrum", "[lyapunov]
   SECTION("quadratic fixed point")
   {
     const auto m = quadratic(-0.31, -0.875);
-    const auto s = initial_condition(seed_for(0, 0, 0, 0), {-0.4, -0.4, -0.4}, 0.01);
+    const auto s = initial_condition(seed_for(map_family::quadratic, 0, 0, 0), {-0.4, -0.4, -0.4}, 0.01);
     result = standard_run(m, s, 100000);
   }
   SECTION("cubic origin")
   {
     result = lyapunov(cubic(0.8, -0.875), {0., 0., 0.}, 10000, 100000);
-    REQUIRE(result.st == status::success);
+    REQUIRE(result.orbit_status == status::success);
   }
   const vec3 expected{0.5 * std::log(0.875), 0.5 * std::log(0.875), std::log(0.8)};
   for (std::size_t i = 0; i < 3; ++i)
@@ -112,19 +107,19 @@ TEST_CASE("Stable fixed points have the analytic Lyapunov spectrum", "[lyapunov]
 
 TEST_CASE("Twins Lyapunov spectra agree with published values across seeds", "[lyapunov][slow]")
 {
-  const auto m = cubic(-0.9, 0.9);
+  const auto m = reference_maps[1];
   const vec3 published{0.01468, 0.00013, -0.37149};
   std::array<double, 8> leading{};
   for (std::uint64_t k = 0; k < leading.size(); ++k)
   {
     CAPTURE(k);
-    const auto s = initial_condition(seed_for(1, 0, 0, k), {0., 0., 0.}, 0.01);
+    const auto s = reference_start(map_family::cubic, k);
     const auto l = standard_run(m, s, 1000000).lyapunov_exponents;
     check_chaotic_spectrum(l);
     for (std::size_t i = 0; i < 3; ++i)
     {
       INFO(std::setprecision(17) << "component=" << i << ", actual=" << l[i] << ", published=" << published[i]);
-      // Chaos 2022: 0.01468 +/-4e-5, 0.00013 +/-3e-5, -0.37149 +/-4e-5.
+      // The twins paper (Chaos 2022) gives 0.01468 +/-4e-5, 0.00013 +/-3e-5, and -0.37149 +/-4e-5.
       // Measured ranges: [0.014644,0.014709], [0.000102,0.000155], [-0.371492,-0.371450]; margin 1e-4.
       REQUIRE(std::abs(l[i] - published[i]) < 1e-4);
     }
@@ -138,12 +133,12 @@ TEST_CASE("Twins Lyapunov spectra agree with published values across seeds", "[l
 
 TEST_CASE("Quadratic Lyapunov spectra agree with independent reference across seeds", "[lyapunov][slow]")
 {
-  const auto m = quadratic(-0.02, 0.85);
+  const auto m = reference_maps[0];
   std::array<double, 8> leading{};
   for (std::uint64_t k = 0; k < leading.size(); ++k)
   {
     CAPTURE(k);
-    const auto s = initial_condition(seed_for(0, 0, 0, k), center(m, 0), 0.01);
+    const auto s = reference_start(map_family::quadratic, k);
     const auto l = standard_run(m, s, 1000000).lyapunov_exponents;
     check_chaotic_spectrum(l);
     INFO(std::setprecision(17) << "l1=" << l[0] << ", l2=" << l[1] << ", l3=" << l[2]);
@@ -164,14 +159,14 @@ TEST_CASE("Quadratic Lyapunov spectra agree with independent reference across se
 TEST_CASE("Backward inverse and transpose QR recover the forward spectrum", "[lyapunov]")
 {
   constexpr std::int64_t n = 100000;
-  for (std::uint64_t system = 0; system < references.size(); ++system)
+  for (std::uint64_t system = 0; system < reference_maps.size(); ++system)
   {
     CAPTURE(system);
-    const auto &m = references[system];
-    auto s = initial_condition(seed_for(0, 0, 0, 3), center(m, system), 0.01);
+    const auto &m = reference_maps[system];
+    auto s = initial_condition(seed_for(map_family::quadratic, 0, 0, 3), reference_center(static_cast<map_family>(system)), 0.01);
     REQUIRE(transient(m, s, 10000) == status::success);
     const auto f = lyapunov(m, s, 10000, n);
-    REQUIRE(f.st == status::success);
+    REQUIRE(f.orbit_status == status::success);
     std::vector<jac> jacobians;
     jacobians.reserve(n + 10000);
     for (std::int64_t i = 0; i < n + 10000; ++i)
@@ -195,13 +190,13 @@ TEST_CASE("Backward inverse and transpose QR recover the forward spectrum", "[ly
 
 TEST_CASE("Cubic twins have exactly equal Lyapunov exponents", "[lyapunov]")
 {
-  const auto m = cubic(-0.9, 0.9);
-  const auto s = initial_condition(seed_for(1, 0, 0, 5), {0., 0., 0.}, 0.01);
+  const auto m = reference_maps[1];
+  const auto s = reference_start(map_family::cubic, 5);
   const vec3 negative{-s[0], -s[1], -s[2]};
   const auto a = lyapunov(m, s, 10000, 200000);
   const auto b = lyapunov(m, negative, 10000, 200000);
-  REQUIRE(a.st == status::success);
-  REQUIRE(b.st == status::success);
+  REQUIRE(a.orbit_status == status::success);
+  REQUIRE(b.orbit_status == status::success);
   for (std::size_t i = 0; i < 3; ++i)
   {
     CAPTURE(i);
@@ -211,8 +206,8 @@ TEST_CASE("Cubic twins have exactly equal Lyapunov exponents", "[lyapunov]")
 
 TEST_CASE("Lyapunov computation reports escaped orbits", "[lyapunov]")
 {
-  const auto result = lyapunov(quadratic(-0.02, 0.85), {5., 5., 5.}, 10000, 100000);
-  REQUIRE(result.st == status::escaped);
+  const auto result = lyapunov(reference_maps[0], {5., 5., 5.}, 10000, 100000);
+  REQUIRE(result.orbit_status == status::escaped);
   for (const auto exponent : result.lyapunov_exponents)
     REQUIRE(std::isnan(exponent));
 }

@@ -1,3 +1,5 @@
+#include "reference.hpp"
+
 #include <henon_data/henon.hpp>
 #include <henon_data/utils.hpp>
 
@@ -12,7 +14,7 @@ namespace
   using namespace henon_data;
   using Catch::Matchers::WithinAbs;
 
-  constexpr std::array maps{quadratic(-0.02, 0.85), cubic(-0.9, 0.9)};
+  using test_reference::reference_maps;
   constexpr vec3 state{0.17, -0.23, 0.31};
 
   void require_close(const vec3 &actual, const vec3 &expected, double tolerance)
@@ -56,7 +58,7 @@ TEST_CASE("Analytic nonzero fixed points remain fixed", "[henon]")
 {
   SECTION("quadratic")
   {
-    const auto map = quadratic(-0.02, 0.85);
+    const auto &map = reference_maps[0];
     const double k = map.B + map.M2 - 1.;
     const double z = 0.5 * (k - std::sqrt(k * k + 4. * map.M1));
     const vec3 fixed{z, z, z};
@@ -64,7 +66,7 @@ TEST_CASE("Analytic nonzero fixed points remain fixed", "[henon]")
   }
   SECTION("cubic")
   {
-    const auto map = cubic(-0.9, 0.9);
+    const auto &map = reference_maps[1];
     const double z = std::sqrt(2. * (1. - map.A - map.B - map.M2));
     REQUIRE(z > 0.);
     const vec3 fixed{z, z, z};
@@ -75,7 +77,7 @@ TEST_CASE("Analytic nonzero fixed points remain fixed", "[henon]")
 TEST_CASE("Jacobian columns agree with central differences", "[henon]")
 {
   constexpr double h = 6e-6;
-  for (const auto &map : maps)
+  for (const auto &map : reference_maps)
   {
     CAPTURE(map.p, map.q, map.r);
     const auto j = map.jacobian(state);
@@ -104,7 +106,7 @@ TEST_CASE("Jacobian and inverse satisfy their adjoint identities", "[henon]")
 {
   const vec3 a{0.37, -0.41, 0.53};
   const vec3 b{-0.61, 0.73, 0.89};
-  for (const auto &map : maps)
+  for (const auto &map : reference_maps)
   {
     CAPTURE(map.p, map.q, map.r);
     const auto j = map.jacobian(state);
@@ -117,7 +119,7 @@ TEST_CASE("Jacobian and map inverses recover their inputs", "[henon]")
 {
   const vec3 w{0.37, -0.41, 0.53};
   const vec3 m{-0.61, 0.73, 0.89};
-  for (const auto &map : maps)
+  for (const auto &map : reference_maps)
   {
     CAPTURE(map.p, map.q, map.r);
     const auto j = map.jacobian(state);
@@ -130,7 +132,7 @@ TEST_CASE("Jacobian and map inverses recover their inputs", "[henon]")
 
 TEST_CASE("Jacobian determinant equals B", "[henon]")
 {
-  for (const auto &map : maps)
+  for (const auto &map : reference_maps)
   {
     CAPTURE(map.p, map.q, map.r);
     const auto j = map.jacobian(state);
@@ -144,7 +146,7 @@ TEST_CASE("Jacobian determinant equals B", "[henon]")
 
 TEST_CASE("Cubic twins have odd steps and even Jacobians", "[henon]")
 {
-  const auto map = cubic(-0.9, 0.9);
+  const auto &map = reference_maps[1];
   REQUIRE(map.step(negate(state)) == negate(map.step(state)));
   const auto positive = map.jacobian(state);
   const auto negative = map.jacobian(negate(state));
@@ -154,7 +156,7 @@ TEST_CASE("Cubic twins have odd steps and even Jacobians", "[henon]")
 
 TEST_CASE("Quadratic golden orbit is reproducible after 1000 steps", "[henon]")
 {
-  const auto map = quadratic(-0.02, 0.85);
+  const auto &map = reference_maps[0];
   vec3 s{0.05, 0.06, 0.07};
   for (int i = 0; i < 1000; ++i)
   {

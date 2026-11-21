@@ -102,7 +102,7 @@ namespace henon_data::output_detail
     b.column<arrow::UInt64Builder>("seed", [](const auto &r) { return r.seed; });
     for (const auto [c, name] : std::array{"x0", "y0", "z0"} | std::views::enumerate)
       b.column<arrow::DoubleBuilder>(name, [c](const auto &r) { return r.s0[c]; });
-    b.column<arrow::UInt8Builder>("status", [](const auto &r) { return std::to_underlying(r.labelled.result.st); });
+    b.column<arrow::UInt8Builder>("status", [](const auto &r) { return std::to_underlying(r.labelled.result.orbit_status); });
     b.column<arrow::UInt8Builder>("regime", [](const auto &r) { return std::to_underlying(r.labelled.label); });
     for (const auto [c, name] : std::array{"le1", "le2", "le3"} | std::views::enumerate)
       b.column<arrow::DoubleBuilder>(name, [c](const auto &r) { return r.labelled.result.lyapunov_exponents[c]; });
@@ -140,15 +140,11 @@ namespace henon_data::output_detail
       }
     }
     b.column<arrow::DoubleBuilder>("min_beta2_prefix", [](const auto &r) { return r.labelled.result.min_beta2_prefix; });
-    for (std::size_t m = 0; m < cfg.labels.area_margins.size(); ++m)
+    for (std::size_t m = 0; m < cfg.labels.area_margin_fractions.size(); ++m)
     {
-      const auto area = [m](const task_result &r) -> std::optional<area_measurement>
-      {
-        const auto &checks = r.labelled.area_checks;
-        return m < checks.size() ? checks[m] : std::nullopt;
-      };
+      const auto area = [m](const task_result &r) { return r.labelled.area_checks[m]; };
       b.column<arrow::DoubleBuilder>(std::format("area_eps_{}", m),
-                                     [area](const auto &r) { return area(r).transform([](const auto &a) { return a.epsilon; }); });
+                                     [area](const auto &r) { return area(r).transform([](const auto &a) { return a.margin; }); });
       b.column<arrow::Int64Builder>(std::format("area_gap_prefix_{}", m),
                                     [area](const auto &r) { return area(r).transform([](const auto &a) { return a.gap.prefix; }); });
       b.column<arrow::Int64Builder>(std::format("area_gap_final_{}", m),
@@ -166,7 +162,7 @@ namespace henon_data::output_detail
   {
     batch_builder b;
     for (const auto &row : rows)
-      if (row.labelled.result.st == status::success)
+      if (row.labelled.result.orbit_status == status::success)
         b.rows.push_back(&row);
     b.column<arrow::Int32Builder>("i", [](const auto &r) { return r.i; });
     b.column<arrow::Int32Builder>("j", [](const auto &r) { return r.j; });
