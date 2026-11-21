@@ -1,11 +1,15 @@
 # Pseudohyperbolicity checks
 
-For abs(B) < 1, pseudohyperbolicity requires domination of the splitting into E^ss and E^cu
-and uniform area expansion in E^cu. The generator uses the minimum angle beta2 to
-check domination. A positive average LE1 + LE2 can coexist with area-contracting
-periodic orbits. The area record gaps check for sustained area expansion. The angle
-prefix checks if the minimum still falls. The optional singular-value gap also checks
-domination. These checks use finite orbit samples.
+For abs(B) < 1, pseudohyperbolicity requires domination of the splitting into E^ss and E^cu.
+It also requires uniform area expansion in E^cu. The minimum beta2 checks transversality
+of E^ss and E^cu. Domination implies transversality. Two perpendicular directions can
+have equal rates, so transversality alone does not imply domination.
+The generator combines the angle with LE2 - LE3 > `le_zero`, as in the twins paper
+(Chaos 2022). The optional singular-value gap tests rate separation directly.
+
+A positive average LE1 + LE2 can coexist with area-contracting periodic orbits.
+The area record gaps check for sustained area expansion. The angle prefix checks if
+the minimum still falls. These checks use finite orbit samples.
 
 ## Time convention
 
@@ -120,6 +124,7 @@ can overflow near L = 500.
 
 The largest singular value of M is ||M|| = sqrt(lambda_max(M M^T)).
 Here lambda_max is the largest eigenvalue of the row Gram matrix M M^T.
+The analysis uses cyclic Jacobi rotations for lambda_max, including when eigenvalues repeat.
 Add the saved exponent times ln 2 to get the log norm of the unscaled product.
 
 ```text
@@ -131,8 +136,13 @@ delta = ln s2 - ln s3
 
 The ratio s1 / s3 can exceed the reciprocal of machine precision near L = 100.
 The inverse transpose supplies s3 even when direct SVD of P_mat loses it.
+For small log singular values, the gap has absolute rounding error near 1e-15.
 Since s2 >= s3, the analysis clamps negative delta to zero.
-Gaps below about 1e-7 carry rounding error.
+
+For a dominated splitting, delta >= eta L - ln C, with eta > 0 and C >= 1
+(Bochi and Gourmelon, Math. Z. 263, 2009).
+So delta grows at least linearly with L.
+A minimum near zero shows a product with no separation of s2 and s3.
 
 `sv_gap_min_prefix` is the minimum delta over complete products that end by P.
 `sv_gap_min_final` is the minimum over complete products that end by n.

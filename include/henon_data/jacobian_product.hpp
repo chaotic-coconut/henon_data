@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <numbers>
 
 #include "henon_data/utils.hpp"
@@ -51,7 +52,7 @@ namespace henon_data::analysis_detail
       ++steps_;
     }
 
-    std::int64_t size() const { return steps_; }
+    std::int64_t steps() const { return steps_; }
     const scaled_product &p() const { return p_; }
     const scaled_product &q() const { return q_; }
 
@@ -75,7 +76,8 @@ namespace henon_data::analysis_detail
     {
       const auto logs = log_singular_values();
       const double delta = logs[1] - logs[2];
-      // The gap is nonnegative because s2 >= s3. Gaps below about 1e-7 carry rounding error.
+      // For small log singular values, the gap has absolute rounding error near 1e-15.
+      // For s2 = s3, the log calculation can round below zero.
       return delta < 0. ? 0. : delta;
     }
 
@@ -98,24 +100,42 @@ namespace henon_data::analysis_detail
       }
     }
 
+    static void jacobi_rotate(double &gii, double &gjj, double &gij, double &gik, double &gjk)
+    {
+      if (gij == 0.)
+        return;
+      const double half_difference = 0.5 * (gjj - gii);
+      // Use hypot before division so the ratio of the entries cannot overflow.
+      const double tangent = gij / (half_difference + std::copysign(std::hypot(half_difference, gij), half_difference));
+      const double cosine = 1. / std::sqrt(1. + tangent * tangent);
+      const double sine = tangent * cosine;
+      const double shift = tangent * gij;
+      gii -= shift;
+      gjj += shift;
+      gij = 0.;
+      const double next_gik = cosine * gik - sine * gjk;
+      gjk = sine * gik + cosine * gjk;
+      gik = next_gik;
+    }
+
     static double log_norm(const matrix &m)
     {
-      const double g00 = dot(m[0], m[0]), g11 = dot(m[1], m[1]), g22 = dot(m[2], m[2]);
-      const double g01 = dot(m[0], m[1]), g02 = dot(m[0], m[2]), g12 = dot(m[1], m[2]);
-      const double off_diagonal_squared = g01 * g01 + g02 * g02 + g12 * g12;
-      if (off_diagonal_squared == 0.)
-        return 0.5 * std::log(std::max({g00, g11, g22}));
+      double g00 = dot(m[0], m[0]), g11 = dot(m[1], m[1]), g22 = dot(m[2], m[2]);
+      double g01 = dot(m[0], m[1]), g02 = dot(m[0], m[2]), g12 = dot(m[1], m[2]);
+      constexpr double eps = std::numeric_limits<double>::epsilon();
 
-      // Center and scale the 3 by 3 symmetric Gram matrix for the trigonometric formula (Smith, 1961).
-      const double mean = (g00 + g11 + g22) / 3.;
-      const double centered_g00 = g00 - mean, centered_g11 = g11 - mean, centered_g22 = g22 - mean;
-      const double scale = std::sqrt(
-          (centered_g00 * centered_g00 + centered_g11 * centered_g11 + centered_g22 * centered_g22 + 2. * off_diagonal_squared) / 6.);
-      const double h00 = centered_g00 / scale, h11 = centered_g11 / scale, h22 = centered_g22 / scale;
-      const double h01 = g01 / scale, h02 = g02 / scale, h12 = g12 / scale;
-      const double determinant = h00 * (h11 * h22 - h12 * h12) - h01 * (h01 * h22 - h02 * h12) + h02 * (h01 * h12 - h11 * h02);
-      const double angle = std::acos(std::clamp(0.5 * determinant, -1., 1.)) / 3.;
-      return 0.5 * std::log(mean + 2. * scale * std::cos(angle));
+      // Jacobi rotations give lambda_max with relative error near machine precision, even for repeated eigenvalues.
+      for (int sweep = 0; sweep < 8; ++sweep)
+      {
+        const double off_diagonal_squared = 2. * (g01 * g01 + g02 * g02 + g12 * g12);
+        const double diagonal_squared = g00 * g00 + g11 * g11 + g22 * g22;
+        if (off_diagonal_squared < eps * eps * diagonal_squared)
+          break;
+        jacobi_rotate(g00, g11, g01, g02, g12);
+        jacobi_rotate(g00, g22, g02, g01, g12);
+        jacobi_rotate(g11, g22, g12, g01, g02);
+      }
+      return 0.5 * std::log(std::max({g00, g11, g22}));
     }
 
     double B_, inverse_B_, log_abs_B_;

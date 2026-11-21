@@ -189,7 +189,7 @@ namespace henon_data
         if (product_)
         {
           product_->push(j.c, j.d);
-          if (product_->size() == opt_.sv_gap_product_steps)
+          if (product_->steps() == opt_.sv_gap_product_steps)
           {
             const double gap = product_->gap();
             result_.sv_gap_min_final = std::min(gap, result_.sv_gap_min_final.value_or(gap));

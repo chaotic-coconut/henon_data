@@ -92,7 +92,7 @@ namespace henon_data
 
   namespace label_detail
   {
-    enum class run_role
+    enum class run_role : std::uint8_t
     {
       pilot,
       decides_label
@@ -103,14 +103,19 @@ namespace henon_data
 
     inline double area_growth_rate(const analysis &a) { return a.lyapunov_exponents[0] + a.lyapunov_exponents[1]; }
 
-    inline labelled_orbit run_analysis(const henon_map &m, vec3 state, analysis_options opt, const label_options &lab, run_role role,
-                                       std::optional<double> pilot_area_rate = std::nullopt)
+    struct area_margin_setup
     {
-      std::vector<std::optional<area_measurement>> area_checks(lab.area_margin_fractions.size());
-      opt.area_margins.clear();
+      std::vector<double> margins;
+      std::vector<std::optional<area_measurement>> checks;
+    };
+
+    inline area_margin_setup area_margins_for(const label_options &lab, std::optional<double> pilot_area_rate)
+    {
+      area_margin_setup setup;
+      setup.checks.resize(lab.area_margin_fractions.size());
       if (pilot_area_rate)
       {
-        opt.area_margins.reserve(lab.area_margin_fractions.size());
+        setup.margins.reserve(lab.area_margin_fractions.size());
         for (std::size_t i = 0; i < lab.area_margin_fractions.size(); ++i)
         {
           const double fraction = lab.area_margin_fractions[i];
@@ -119,17 +124,38 @@ namespace henon_data
           const double margin = fraction == 0. ? 0. : fraction * *pilot_area_rate;
           if (std::isfinite(margin))
           {
-            opt.area_margins.push_back(margin);
-            area_checks[i].emplace(margin);
+            setup.margins.push_back(margin);
+            setup.checks[i].emplace(margin);
           }
         }
       }
       else if (!lab.area_margin_fractions.empty() && lab.area_margin_fractions.front() == 0.)
       {
-        opt.area_margins = {0.};
-        area_checks.front().emplace(0.);
+        setup.margins = {0.};
+        setup.checks.front().emplace(0.);
       }
+      return setup;
+    }
 
+    inline void set_flags(labelled_orbit &labelled, const label_options &lab)
+    {
+      const auto &a = labelled.result;
+      if (a.min_beta2 && a.min_beta2_prefix)
+        labelled.beta2_unresolved = std::sin(*a.min_beta2) < lab.beta2_fall_ratio * std::sin(*a.min_beta2_prefix);
+      const auto deciding = std::ranges::find(lab.area_margin_fractions, lab.area_margin_decide);
+      if (deciding != lab.area_margin_fractions.end())
+      {
+        const auto &area = labelled.area_checks[static_cast<std::size_t>(deciding - lab.area_margin_fractions.begin())];
+        if (area)
+          labelled.area_drift = area->gap.final - area->gap.prefix >= lab.area_drift_min;
+      }
+    }
+
+    inline labelled_orbit run_analysis(const henon_map &m, vec3 state, analysis_options opt, const label_options &lab, run_role role,
+                                       std::optional<double> pilot_area_rate = std::nullopt)
+    {
+      auto [margins, area_checks] = area_margins_for(lab, pilot_area_rate);
+      opt.area_margins = std::move(margins);
       auto result = analyze(m, state, opt);
       clear_unresolved_angles(result, lab);
       const auto label = classify(result, lab);
@@ -142,18 +168,7 @@ namespace henon_data
 
       labelled_orbit labelled{std::move(result), label, opt.n_steps, std::move(area_checks)};
       if (role == run_role::decides_label && label == regime::pseudohyperbolic)
-      {
-        const auto &a = labelled.result;
-        if (a.min_beta2 && a.min_beta2_prefix)
-          labelled.beta2_unresolved = std::sin(*a.min_beta2) < lab.beta2_fall_ratio * std::sin(*a.min_beta2_prefix);
-        const auto deciding = std::ranges::find(lab.area_margin_fractions, lab.area_margin_decide);
-        if (deciding != lab.area_margin_fractions.end())
-        {
-          const auto &area = labelled.area_checks[static_cast<std::size_t>(deciding - lab.area_margin_fractions.begin())];
-          if (area)
-            labelled.area_drift = area->gap.final - area->gap.prefix >= lab.area_drift_min;
-        }
-      }
+        set_flags(labelled, lab);
       return labelled;
     }
   } // namespace label_detail

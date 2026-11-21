@@ -6,19 +6,19 @@
 
 #include <array>
 #include <cmath>
-#include <cstddef>
 #include <cstdint>
 
 namespace henon_data::test_reference
 {
-  inline constexpr std::array reference_maps{quadratic(-0.02, 0.85), cubic(-0.9, 0.9)};
+  inline constexpr auto reference_quadratic = quadratic(-0.02, 0.85);
+  inline constexpr auto reference_cubic = cubic(-0.9, 0.9);
+  inline constexpr std::array reference_maps{reference_quadratic, reference_cubic};
 
   inline vec3 reference_center(map_family family)
   {
     if (family == map_family::cubic)
       return {};
-    const auto quadratic_index = static_cast<std::size_t>(map_family::quadratic);
-    const double z_plus = quadratic_fixed_point(reference_maps[quadratic_index]).value();
+    const double z_plus = quadratic_fixed_point(reference_quadratic).value();
     return {z_plus, z_plus, z_plus};
   }
 

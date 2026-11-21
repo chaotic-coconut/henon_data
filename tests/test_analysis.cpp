@@ -241,10 +241,10 @@ TEST_CASE("Fixed-point product singular logs include the eigenvector corrections
   constexpr int length = 1000;
   const std::array expected{length * std::log(std::abs(mu1)) - log_cos1, length * std::log(std::abs(mu2)) + log_cos1 - log_cos3,
                             length * std::log(std::abs(mu3)) + log_cos3};
-  analysis_detail::jacobian_product gap(m.B);
+  analysis_detail::jacobian_product product(m.B);
   for (int k = 0; k < length; ++k)
-    gap.push(j.c, j.d);
-  const auto actual = gap.log_singular_values();
+    product.push(j.c, j.d);
+  const auto actual = product.log_singular_values();
   for (std::size_t i = 0; i < expected.size(); ++i)
   {
     CAPTURE(i);
@@ -262,6 +262,38 @@ TEST_CASE("Equal singular values give a zero gap", "[analysis][sv-gap]")
   CHECK(gap <= 1e-15);
 }
 
+TEST_CASE("Nearly equal singular values give the reference gap", "[analysis][sv-gap]")
+{
+  const auto m = quadratic(3e-11, 0., 0.7);
+  const double z = quadratic_fixed_point(m).value();
+  analysis_detail::jacobian_product product(m.B);
+  product.push(0., -2. * z);
+  product.push(0., -2. * z);
+  // The expected gap comes from an 80-digit calculation.
+  CHECK_THAT(product.gap(), Catch::Matchers::WithinAbs(2.0000001655e-10, 1e-14));
+}
+
+TEST_CASE("Nearly scalar Gram matrices give finite gaps", "[analysis][sv-gap]")
+{
+  const auto m = quadratic(4e-163, 0., 0.7);
+  const double z = quadratic_fixed_point(m).value();
+  const auto state = initial_condition(seed_for(map_family::quadratic, 0, 0, 0), {z, z, z}, 0.01);
+  auto opt = options(100000);
+  opt.n_transient = 10000;
+  opt.n_relax = 10000;
+  opt.angles = false;
+  opt.sv_gap_product_steps = 3;
+  const auto a = analyze(m, state, opt);
+  REQUIRE(a.orbit_status == status::success);
+  for (const auto gap : {a.sv_gap_min_prefix, a.sv_gap_min_final})
+  {
+    REQUIRE(gap.has_value());
+    CHECK(std::isfinite(*gap));
+    CHECK(*gap >= 0.);
+    CHECK(*gap <= 1e-15);
+  }
+}
+
 TEST_CASE("Analysis reproduces reference singular-value gaps", "[analysis][sv-gap]")
 {
   auto opt = options(100000);
@@ -275,42 +307,24 @@ TEST_CASE("Analysis reproduces reference singular-value gaps", "[analysis][sv-ga
     REQUIRE(a.orbit_status == status::success);
     REQUIRE(a.sv_gap_min_final.has_value());
     CHECK_THAT(*a.sv_gap_min_final, Catch::Matchers::WithinAbs(expected, 1e-4));
-    if (length == 50)
-    {
-      auto prefix_opt = opt;
-      prefix_opt.n_steps = 10000;
-      const auto prefix = analyze(reference_maps[0], sv_gap_start, prefix_opt);
-      REQUIRE(prefix.orbit_status == status::success);
-      REQUIRE(a.sv_gap_min_prefix.has_value());
-      REQUIRE(prefix.sv_gap_min_final.has_value());
-      CHECK_THAT(*a.sv_gap_min_prefix, Catch::Matchers::WithinAbs(15.56150, 1e-4));
-      CHECK(std::bit_cast<std::uint64_t>(*a.sv_gap_min_prefix) == std::bit_cast<std::uint64_t>(*prefix.sv_gap_min_final));
-
-      // The second product has a smaller gap and ends beyond the 50-step prefix.
-      auto boundary_opt = opt;
-      boundary_opt.n_steps = 500;
-      const auto boundary = analyze(reference_maps[0], sv_gap_start, boundary_opt);
-      REQUIRE(boundary.sv_gap_min_prefix.has_value());
-      CHECK_THAT(*boundary.sv_gap_min_prefix, Catch::Matchers::WithinAbs(19.45849, 1e-4));
-    }
   }
 }
 
 TEST_CASE("Aligned products satisfy the inverse-transpose identity on an orbit", "[analysis][sv-gap]")
 {
   const auto &m = reference_maps[0];
-  auto s = sv_gap_start;
+  auto state = sv_gap_start;
   for (int k = 0; k < 100000 + 10000; ++k)
-    s = m.step(s);
-  analysis_detail::jacobian_product gap(m.B);
+    state = m.step(state);
+  analysis_detail::jacobian_product product(m.B);
   for (int k = 0; k < 10; ++k)
   {
-    const auto j = m.jacobian(s);
-    gap.push(j.c, j.d);
-    s = m.step(s);
+    const auto j = m.jacobian(state);
+    product.push(j.c, j.d);
+    state = m.step(state);
   }
-  const auto &p = gap.p();
-  const auto &q = gap.q();
+  const auto &p = product.p();
+  const auto &q = product.q();
   double max_error = 0.;
   for (std::size_t i = 0; i < 3; ++i)
     for (std::size_t j = 0; j < 3; ++j)
@@ -586,6 +600,48 @@ TEST_CASE("The beta2 prefix minimum agrees with a shorter analysis", "[analysis]
       require_success(first_segment);
       REQUIRE(*first_segment.min_beta2 > *full.min_beta2_prefix);
     }
+  }
+}
+
+TEST_CASE("The singular-value prefix minimum agrees with shorter products", "[analysis][sv-gap]")
+{
+  const auto &m = reference_maps[0];
+  auto opt = options(100000);
+  opt.n_transient = 100000;
+  opt.n_relax = 10000;
+  opt.sv_gap_product_steps = 50;
+
+  SECTION("Ten thousand measured steps")
+  {
+    const auto full = analyze(m, sv_gap_start, opt);
+    opt.n_steps = 10000;
+    const auto prefix = analyze(m, sv_gap_start, opt);
+    REQUIRE(full.orbit_status == status::success);
+    REQUIRE(prefix.orbit_status == status::success);
+    REQUIRE(full.sv_gap_min_prefix.has_value());
+    REQUIRE(prefix.sv_gap_min_final.has_value());
+    CHECK_THAT(*full.sv_gap_min_prefix, Catch::Matchers::WithinAbs(15.56150, 1e-4));
+    CHECK(std::bit_cast<std::uint64_t>(*full.sv_gap_min_prefix) == std::bit_cast<std::uint64_t>(*prefix.sv_gap_min_final));
+  }
+
+  SECTION("One product in the prefix")
+  {
+    opt.n_steps = 500;
+    const auto a = analyze(m, sv_gap_start, opt);
+    REQUIRE(a.orbit_status == status::success);
+    REQUIRE(a.sv_gap_min_prefix.has_value());
+
+    // The second product has a smaller gap and ends beyond the prefix.
+    auto state = sv_gap_start;
+    REQUIRE(transient(m, state, opt.n_transient + opt.n_relax) == status::success);
+    analysis_detail::jacobian_product product(m.B);
+    for (int step = 0; step < 50; ++step)
+    {
+      const auto j = m.jacobian(state);
+      product.push(j.c, j.d);
+      state = m.step(state);
+    }
+    CHECK(std::bit_cast<std::uint64_t>(*a.sv_gap_min_prefix) == std::bit_cast<std::uint64_t>(product.gap()));
   }
 }
 
