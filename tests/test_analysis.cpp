@@ -168,15 +168,15 @@ TEST_CASE("Analysis respects twins symmetry exactly", "[analysis][theory]")
     auto opt = options(100000);
     opt.n_transient = 100000;
     opt.n_relax = 10000;
-    label_options lab;
-    lab.confirm_steps = 1000000;
-    const auto a = label_orbit(m, s, opt, lab);
-    const auto b = label_orbit(m, {-s[0], -s[1], -s[2]}, opt, lab);
+    label_options label_settings;
+    label_settings.confirm_steps = 1000000;
+    const auto a = label_orbit(m, s, opt, label_settings);
+    const auto b = label_orbit(m, {-s[0], -s[1], -s[2]}, opt, label_settings);
     REQUIRE(a.label == regime::pseudohyperbolic);
     REQUIRE(b.label == a.label);
-    REQUIRE(a.n_steps == lab.confirm_steps);
+    REQUIRE(a.n_steps == label_settings.confirm_steps);
     REQUIRE(b.n_steps == a.n_steps);
-    REQUIRE(a.area_checks.size() == lab.area_margin_fractions.size());
+    REQUIRE(a.area_checks.size() == label_settings.area_margin_fractions.size());
     REQUIRE(b.area_checks.size() == a.area_checks.size());
     const auto bits = [](double x) { return std::bit_cast<std::uint64_t>(x); };
     for (std::size_t i = 0; i < a.area_checks.size(); ++i)
@@ -703,13 +703,13 @@ TEST_CASE("Analysis reproduces the stable quadratic fixed point exponent and win
   REQUIRE_FALSE(a.min_beta2_prefix.has_value());
 }
 
-TEST_CASE("Two unstable directions need only beta2 for hyperbolic classification", "[analysis]")
+TEST_CASE("An index-2 signature classifies as pseudohyperbolic", "[analysis]")
 {
   analysis a{};
   a.orbit_status = status::success;
   a.lyapunov_exponents = {0.01, 0.0095, -0.37};
   a.min_beta2 = 0.1;
-  REQUIRE(classify(a, {}) == regime::hyperbolic);
+  REQUIRE(classify(a, {}) == regime::pseudohyperbolic);
 }
 
 TEST_CASE("Analysis starting near a saddle is not mistaken for a fixed point", "[analysis]")
@@ -865,12 +865,12 @@ TEST_CASE("Confirmation rejects a provisional pseudohyperbolic Fig 9 orbit", "[a
   const auto m = cubic(-0.92, 0.9);
   const auto s = reference_start(map_family::cubic, 25);
   const analysis_options opt;
-  const label_options lab;
+  const label_options label_settings;
   const auto short_run = analyze(m, s, opt);
   require_success(short_run);
   INFO(std::setprecision(17) << "short beta2=" << *short_run.min_beta2);
-  REQUIRE(classify(short_run, lab) == regime::pseudohyperbolic);
-  const auto confirmed = label_orbit(m, s, opt, lab);
+  REQUIRE(classify(short_run, label_settings) == regime::pseudohyperbolic);
+  const auto confirmed = label_orbit(m, s, opt, label_settings);
   require_success(confirmed.result);
   INFO(std::setprecision(17) << "confirmed beta2=" << *confirmed.result.min_beta2);
   REQUIRE(confirmed.label == regime::chaotic);
@@ -896,37 +896,16 @@ TEST_CASE("Disabling confirmation preserves the initial analysis exactly", "[ana
   const auto &m = reference_maps[0];
   const auto s = reference_start(map_family::quadratic, 0);
   const auto opt = options(100000);
-  label_options lab;
-  lab.confirm_steps = 0;
+  label_options label_settings;
+  label_settings.confirm_steps = 0;
   const auto a = analyze(m, s, opt);
-  const auto labelled = label_orbit(m, s, opt, lab);
+  const auto labelled = label_orbit(m, s, opt, label_settings);
   require_success(a);
   require_success(labelled.result);
-  REQUIRE(labelled.label == classify(a, lab));
+  REQUIRE(labelled.label == classify(a, label_settings));
   REQUIRE(labelled.result.lyapunov_exponents == a.lyapunov_exponents);
   REQUIRE(labelled.result.min_beta1 == a.min_beta1);
   REQUIRE(labelled.result.min_beta2 == a.min_beta2);
-}
-
-TEST_CASE("Hyperbolic confirmation uses the custom horizon and can change the label", "[analysis]")
-{
-  const auto m = cubic(-0.92, 0.9);
-  const auto s = reference_start(map_family::cubic, 1);
-  auto opt = options(10000);
-  opt.histogram_bins = 1000;
-  label_options lab;
-  lab.confirm_steps = 100000;
-  const auto short_run = analyze(m, s, opt);
-  require_success(short_run);
-  INFO(std::setprecision(17) << "short LE2=" << short_run.lyapunov_exponents[1] << ", beta1=" << *short_run.min_beta1);
-  REQUIRE(classify(short_run, lab) == regime::hyperbolic);
-  const auto confirmed = label_orbit(m, s, opt, lab);
-  require_success(confirmed.result);
-  INFO(std::setprecision(17) << "confirmed LE2=" << confirmed.result.lyapunov_exponents[1] << ", beta1=" << *confirmed.result.min_beta1);
-  REQUIRE(confirmed.result.beta1_histogram.has_value());
-  const auto &h = *confirmed.result.beta1_histogram;
-  REQUIRE(std::accumulate(h.counts.begin(), h.counts.end(), h.below) == 100000);
-  REQUIRE(confirmed.label == regime::pseudohyperbolic);
 }
 
 TEST_CASE("Pseudohyperbolic confirmation uses the custom horizon", "[analysis]")
@@ -935,9 +914,9 @@ TEST_CASE("Pseudohyperbolic confirmation uses the custom horizon", "[analysis]")
   const auto s = reference_start(map_family::quadratic, 0);
   auto opt = options(100000);
   opt.histogram_bins = 1000;
-  label_options lab;
-  lab.confirm_steps = 200000;
-  const auto confirmed = label_orbit(m, s, opt, lab);
+  label_options label_settings;
+  label_settings.confirm_steps = 200000;
+  const auto confirmed = label_orbit(m, s, opt, label_settings);
   require_success(confirmed.result);
   REQUIRE(confirmed.result.beta1_histogram.has_value());
   const auto &h = *confirmed.result.beta1_histogram;
@@ -948,22 +927,22 @@ TEST_CASE("Area drift distinguishes the confirmed quadratic reference orbits", "
 {
   auto opt = options(100000);
   opt.n_transient = 100000;
-  label_options lab;
-  lab.confirm_steps = 1000000;
+  label_options label_settings;
+  label_settings.confirm_steps = 1000000;
   const auto check = [&](const auto &m, vec3 s, const std::array<std::int64_t, 3> &drifts, bool drift)
   {
     const auto initial = analyze(m, s, opt);
     const auto abar = initial.lyapunov_exponents[0] + initial.lyapunov_exponents[1];
-    const auto confirmed = label_orbit(m, s, opt, lab);
+    const auto confirmed = label_orbit(m, s, opt, label_settings);
     REQUIRE(confirmed.label == regime::pseudohyperbolic);
-    REQUIRE(confirmed.n_steps == lab.confirm_steps);
+    REQUIRE(confirmed.n_steps == label_settings.confirm_steps);
     REQUIRE(confirmed.area_checks.size() == drifts.size());
     for (std::size_t i = 0; i < drifts.size(); ++i)
     {
       CAPTURE(i);
       const auto &area = confirmed.area_checks[i];
       REQUIRE(area.has_value());
-      CHECK(area->margin == lab.area_margin_fractions[i] * abar);
+      CHECK(area->margin == label_settings.area_margin_fractions[i] * abar);
       CHECK(area->gap.final - area->gap.prefix == drifts[i]);
     }
     INFO("beta2_unresolved = " << (confirmed.beta2_unresolved ? (*confirmed.beta2_unresolved ? "true" : "false") : "null"));
@@ -976,9 +955,9 @@ TEST_CASE("Area drift distinguishes the confirmed quadratic reference orbits", "
     constexpr vec3 s{0.613, 0.614, 0.612};
     check(m, s, {50, 36, 36}, true);
     // A threshold at the zero-margin drift distinguishes both the index and the inclusive comparison.
-    lab.area_margin_decide = 0.0;
-    lab.area_drift_min = 50;
-    const auto confirmed = label_orbit(m, s, opt, lab);
+    label_settings.area_margin_decide = 0.0;
+    label_settings.area_drift_min = 50;
+    const auto confirmed = label_orbit(m, s, opt, label_settings);
     CHECK(confirmed.area_drift == true);
   }
 }

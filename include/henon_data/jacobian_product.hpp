@@ -13,12 +13,19 @@
 namespace henon_data::analysis_detail
 {
   // L counts the Jacobian factors. P = J_L ... J_1 and Q = J_L^(-T) ... J_1^(-T) = P^(-T).
-  // Store both products as rows.
-  // Each product uses at most nine multiply-adds per step. J copies two rows and updates the last row.
-  // J^(-T) reuses one scaled row. Power-of-two scaling is exact while the entries remain representable.
-  // Order the singular values as s1 >= s2 >= s3.
-  // Then s1 = ||P||, s3 = 1 / ||Q||, and s2 = abs(B)^L / (s1 s3).
-  // Uniform exponential growth of s2 / s3 with L characterizes domination. See Bochi and Gourmelon, Math. Z. 263 (2009).
+  // Order the singular values of P as s1 >= s2 >= s3. Then s1 = ||P|| and s3 = 1 / ||Q||.
+  // det P = B^L, so s2 = abs(B)^L / (s1 s3).
+  // Domination is equivalent to uniform exponential growth of s2 / s3 with L. See Bochi and Gourmelon, Math. Z. 263 (2009).
+  //
+  // Q is a separate product because P loses s3 to rounding when s1 / s3 > 1 / epsilon. Inversion of P cannot recover s3.
+  // ||Q|| is a largest singular value. Rounding changes it by at most the norm of the rounding error,
+  // so the direct product keeps s3.
+  //
+  // m[i][j] is row i, column j. The updates use the row structure of J, with at most nine multiply-adds per step:
+  //   J P:      the new rows 0 and 1 are rows 1 and 2 of P. The new last row is B row 0 + c row 1 + d row 2.
+  //   J^(-T) Q: the new last row r is row 0 of Q divided by B. The new rows 0 and 1 are row 1 - c r and row 2 - d r.
+  // The rescale multiplies by a power of two and keeps the exponent separately. This changes only the
+  // floating-point exponent and adds no rounding error, unless an entry becomes subnormal.
   class jacobian_product
   {
   public:
@@ -76,8 +83,8 @@ namespace henon_data::analysis_detail
     {
       const auto logs = log_singular_values();
       const double delta = logs[1] - logs[2];
-      // For small log singular values, the gap has absolute rounding error near 1e-15.
-      // For s2 = s3, the log calculation can round below zero.
+      // For small log singular values, the gap has absolute rounding error near 1e-15
+      // For s2 = s3, the log calculation can round below zero
       return delta < 0. ? 0. : delta;
     }
 
@@ -91,7 +98,9 @@ namespace henon_data::analysis_detail
       if (largest < 0x1p-16 || largest > 0x1p16)
       {
         const int power = std::ilogb(largest);
-        // Widen before negation because ilogb(0) can return the minimum int.
+        // P and Q are never zero because det P = B^L. The 64-bit negation only avoids undefined behavior for ilogb(0).
+        // For an input of 0, ilogb returns INT_MIN here. In C++, −INT_MIN overflows an int.
+        // But this case cannot happen. The matrix is zero only if all its entries are zero, and det P = B^L with |B| >= 1e-6.
         const int inverse_power = static_cast<int>(-static_cast<std::int64_t>(power));
         for (auto &row : product.value)
           for (double &x : row)

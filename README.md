@@ -25,9 +25,11 @@ Each gap must exceed `le_zero`.
 |---|---|
 | 0 escaped | abs(z) >= 10 or z is NaN |
 | 1 regular | LE1 < `le_zero` |
-| 4 hyperbolic | LE2 < -`le_zero` and beta1 > `beta_min`, or LE2 > `le_zero` and beta2 > `beta_min` |
 | 3 pseudohyperbolic | LE1 + LE2 > 0 and beta2 > `beta_min` |
+| 4 hyperbolic | LE2 < -`le_zero` and beta1 > `beta_min` |
 | 2 chaotic | None of the earlier rules |
+
+The hyperbolic label shows necessary conditions for index-1 hyperbolicity on the sample. It is not a proof.
 
 The generator confirms only pilot labels 3 and 4 when `confirm_steps` exceeds
 `n_steps`. The confirmation starts from the same initial state.

@@ -70,19 +70,19 @@ namespace henon_data
 
   inline std::shared_ptr<arrow::KeyValueMetadata> make_metadata(const config &cfg, const build_info &build)
   {
-    const auto &lab = cfg.labels;
+    const auto &label_settings = cfg.labels;
     std::string margins = "[";
-    for (const auto [i, fraction] : lab.area_margin_fractions | std::views::enumerate)
+    for (const auto [i, fraction] : label_settings.area_margin_fractions | std::views::enumerate)
     {
       if (i != 0)
         margins += ", ";
       std::format_to(std::back_inserter(margins), "{}", fraction);
     }
     margins += ']';
-    const auto ph_checks =
-        std::format(R"({{"area_margins":{},"area_margin_decide":{},"area_drift_min":{},"beta2_fall_ratio":{},)"
-                    R"("sv_gap_product_steps":{}}})",
-                    margins, lab.area_margin_decide, lab.area_drift_min, lab.beta2_fall_ratio, cfg.analysis.sv_gap_product_steps);
+    const auto ph_checks = std::format(R"({{"area_margins":{},"area_margin_decide":{},"area_drift_min":{},"beta2_fall_ratio":{},)"
+                                       R"("sv_gap_product_steps":{}}})",
+                                       margins, label_settings.area_margin_decide, label_settings.area_drift_min,
+                                       label_settings.beta2_fall_ratio, cfg.analysis.sv_gap_product_steps);
     return arrow::key_value_metadata({"config_toml", "git_hash", "compiler", "build_type", "regime_names", "status_names", "ph_checks"},
                                      {cfg.text, build.git_hash, build.compiler, build.build_type,
                                       "0:escaped,1:regular,2:chaotic,3:pseudohyperbolic,4:hyperbolic", "0:success,1:escaped", ph_checks});
