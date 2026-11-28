@@ -1,0 +1,24 @@
+[map]
+family = "cubic"
+B = 0.1
+[grid]
+x = { name = "A", min = -1.5, max = 1.5, n = 301 }
+y = { name = "C", min = -1.5, max = 1.5, n = 301 }
+attempts = 1
+delta = 0.01
+[analysis]
+n_transient = 100000
+n_relax = 10000
+n_steps = 100000
+segment = 1000000
+angles = true
+histogram_bins = 0
+window_length = 0
+sv_gap_product_steps = 30
+[labels]
+le_zero = 1e-3
+beta_min = 1e-4
+confirm_steps = 10000000
+[output]
+directory = "data/survey/cubic_b01"
+chunk_pixels = 10000

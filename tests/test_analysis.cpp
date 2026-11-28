@@ -952,14 +952,44 @@ TEST_CASE("Disabling confirmation preserves the initial analysis exactly", "[ana
   const auto opt = options(100000);
   label_options label_settings;
   label_settings.confirm_steps = 0;
+  label_settings.area_margin_decide = 0.;
   const auto a = analyze(m, s, opt);
   const auto labelled = label_orbit(m, s, opt, label_settings);
   require_success(a);
   require_success(labelled.result);
   REQUIRE(labelled.label == classify(a, label_settings));
+  CHECK(labelled.beta2_unresolved == false);
+  CHECK(labelled.area_drift == false);
   REQUIRE(labelled.result.lyapunov_exponents == a.lyapunov_exponents);
   REQUIRE(labelled.result.min_beta1 == a.min_beta1);
   REQUIRE(labelled.result.min_beta2 == a.min_beta2);
+}
+
+TEST_CASE("A missing uniformity check makes the final label chaotic", "[analysis][ph-checks]")
+{
+  label_options label_settings;
+  label_settings.confirm_steps = 0;
+  SECTION("missing area margin")
+  {
+    const auto m = reference_maps[0];
+    const auto s = reference_start(map_family::quadratic, 0);
+    const auto labelled = label_orbit(m, s, options(), label_settings);
+    REQUIRE(classify(labelled.result, label_settings) == regime::pseudohyperbolic);
+    CHECK(labelled.beta2_unresolved == false);
+    CHECK_FALSE(labelled.area_drift.has_value());
+    CHECK(labelled.label == regime::chaotic);
+  }
+  SECTION("missing angle prefix")
+  {
+    // The fixed point has multipliers 2, 0.75 and 0.5. Nine steps give an empty prefix.
+    const auto m = cubic(3.25, -2.875, 0.75);
+    label_settings.area_margin_decide = 0.;
+    const auto labelled = label_orbit(m, {}, options(9), label_settings);
+    REQUIRE(classify(labelled.result, label_settings) == regime::pseudohyperbolic);
+    CHECK_FALSE(labelled.beta2_unresolved.has_value());
+    CHECK(labelled.area_drift == false);
+    CHECK(labelled.label == regime::chaotic);
+  }
 }
 
 TEST_CASE("Pseudohyperbolic confirmation uses the custom horizon", "[analysis]")
@@ -988,7 +1018,7 @@ TEST_CASE("Area drift distinguishes the confirmed quadratic reference orbits", "
     const auto initial = analyze(m, s, opt);
     const auto abar = initial.lyapunov_exponents[0] + initial.lyapunov_exponents[1];
     const auto confirmed = label_orbit(m, s, opt, label_settings);
-    REQUIRE(confirmed.label == regime::pseudohyperbolic);
+    CHECK(confirmed.label == (drift ? regime::chaotic : regime::pseudohyperbolic));
     REQUIRE(confirmed.n_steps == label_settings.confirm_steps);
     REQUIRE(confirmed.area_checks.size() == drifts.size());
     for (std::size_t i = 0; i < drifts.size(); ++i)
@@ -999,7 +1029,7 @@ TEST_CASE("Area drift distinguishes the confirmed quadratic reference orbits", "
       CHECK(area->margin == label_settings.area_margin_fractions[i] * abar);
       CHECK(area->gap.final - area->gap.prefix == drifts[i]);
     }
-    INFO("beta2_unresolved = " << (confirmed.beta2_unresolved ? (*confirmed.beta2_unresolved ? "true" : "false") : "null"));
+    CHECK(confirmed.beta2_unresolved == false);
     CHECK(confirmed.area_drift == drift);
   };
   SECTION("B = 0.7") { check(quadratic(-0.02, 0.85, 0.7), {0.511, 0.512, 0.510}, {0, 0, 0}, false); }
@@ -1013,5 +1043,6 @@ TEST_CASE("Area drift distinguishes the confirmed quadratic reference orbits", "
     label_settings.area_drift_min = 50;
     const auto confirmed = label_orbit(m, s, opt, label_settings);
     CHECK(confirmed.area_drift == true);
+    CHECK(confirmed.label == regime::chaotic);
   }
 }

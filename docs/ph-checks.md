@@ -79,8 +79,9 @@ A replay that qualifies for confirmation supplies the pilot area rate.
 ## 5. Flags
 
 The label horizon H is `confirm_steps` if it exceeds the configured `n_steps`.
-Otherwise H is the configured `n_steps`. Only a pseudohyperbolic label decided at H
-gets the flags. Other labels have null flags.
+Otherwise H is the configured `n_steps`. The run checks the flags when it decides
+the label at H and passes the PH rule. It assigns regime 3 if both flags are false.
+A true or null flag gives regime 2. The output keeps the flags in both cases.
 
 - `beta2_unresolved` is true if sin(min_beta2) < `beta2_fall_ratio` * sin(min_beta2_prefix).
   The default ratio is 0.8. If either angle is missing, the flag is null.
@@ -88,14 +89,16 @@ gets the flags. Other labels have null flags.
   `area_margin_decide`, which defaults to 0.25. A drift of one or two steps can come
   from period-two variation, so `area_drift_min` defaults to three steps.
   If the margin entry is missing, the flag is null.
+  Without confirmation, only the zero margin is available, so `area_margin_decide` must be zero.
 
 A point request gets flags only at H and only if the generator ran H for that pixel.
+Other point requests report the rule result with null flags.
 With confirmation on, the pilot must qualify for confirmation with its stored angle setting.
 With confirmation off, the stored config must have angles on. The point tool forces angles
 on for diagnostics. Those diagnostics cannot change the stored run's eligibility.
 
-Use all three conditions to select PH rows. The regime is pseudohyperbolic,
-`area_drift` is false, and `beta2_unresolved` is false.
+Regime 3 in the generator output means all checks passed.
+Rows with regime 2 and flags that are not both null passed the PH rule but failed a check.
 
 ## 6. Singular-value gap
 

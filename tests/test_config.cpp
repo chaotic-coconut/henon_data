@@ -144,6 +144,19 @@ TEST_CASE("Configuration rejects invalid keys types and values", "[config]")
   }
 }
 
+TEST_CASE("Configuration requires a zero deciding fraction without confirmation", "[config]")
+{
+  for (const int confirm_steps : {0, 100000})
+  {
+    CAPTURE(confirm_steps);
+    const auto line = "confirm_steps = " + std::to_string(confirm_steps);
+    CHECK_THROWS_WITH(parse_config(changed("confirm_steps = 3000000", line + "\narea_margin_decide = 0.25")),
+                      "labels.area_margin_decide must be 0 when confirmation is off");
+    const auto cfg = parse_config(changed("confirm_steps = 3000000", line + "\narea_margin_decide = 0"));
+    CHECK(cfg.labels.area_margin_decide == 0.);
+  }
+}
+
 TEST_CASE("Configuration rejects values outside the escape bounds", "[config]")
 {
   SECTION("quadratic axis ends above one")

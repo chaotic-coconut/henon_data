@@ -224,6 +224,8 @@ namespace henon_data
       c.labels.area_margin_decide = value<double>(labels, "area_margin_decide", "labels");
     if (std::ranges::find(c.labels.area_margin_fractions, c.labels.area_margin_decide) == c.labels.area_margin_fractions.end())
       throw std::runtime_error("labels.area_margin_decide must match an entry in labels.area_margins");
+    if (c.labels.confirm_steps <= a.n_steps && c.labels.area_margin_decide != 0.)
+      throw std::runtime_error("labels.area_margin_decide must be 0 when confirmation is off");
     if (labels.contains("area_drift_min"))
       c.labels.area_drift_min = value<std::int64_t>(labels, "area_drift_min", "labels");
     if (c.labels.area_drift_min < 1)

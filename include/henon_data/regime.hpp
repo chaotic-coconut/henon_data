@@ -65,7 +65,8 @@ namespace henon_data
     // Measurement length in steps for the stored pilot or confirmation.
     std::int64_t n_steps;
     std::vector<std::optional<area_measurement>> area_checks{}; // One entry per configured fraction. points_batch relies on this size.
-    // The flags stay null unless the run decides the label and the label is PH.
+    // A run can set flags only when it decides the label and passes the PH rule.
+    // The run keeps PH only if both flags are false. Otherwise it assigns chaotic.
     std::optional<bool> beta2_unresolved{}, area_drift{};
   };
 
@@ -218,7 +219,7 @@ namespace henon_data
 
     // Set the margins, call analyze(), and clear unresolved angles before assigning the label.
     // Put the record gaps in their fraction slots. An escaped orbit has no record gaps.
-    // Set flags only for a PH run that decides the label.
+    // Apply the uniformity checks only when the run decides the label and passes the PH rule.
     inline labelled_orbit run_analysis(const henon_map &m, vec3 state, analysis_options opt, const label_options &label_settings,
                                        run_role role, std::optional<double> pilot_area_rate = std::nullopt)
     {
@@ -236,7 +237,12 @@ namespace henon_data
 
       labelled_orbit labelled{std::move(result), label, opt.n_steps, std::move(area_checks)};
       if (role == run_role::decides_label && label == regime::pseudohyperbolic)
+      {
         set_flags(labelled, label_settings);
+        // A null flag means the check did not run and cannot pass.
+        if (labelled.area_drift.value_or(true) || labelled.beta2_unresolved.value_or(true))
+          labelled.label = regime::chaotic;
+      }
       return labelled;
     }
   } // namespace label_detail

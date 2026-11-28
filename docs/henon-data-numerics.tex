@@ -1,0 +1,939 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{booktabs,tabularx}
+\usepackage{enumitem}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{xcolor}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\renewcommand{\arraystretch}{1.15}
+
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\norm}[1]{\lVert #1\rVert}
+\newcommand{\abs}[1]{\lvert #1\rvert}
+\newcommand{\eps}{\varepsilon_{\mathrm{mach}}}
+\newcommand{\Ess}{E^{ss}}
+\newcommand{\Ecu}{E^{cu}}
+\newcommand{\Ecs}{E^{cs}}
+\newcommand{\Eu}{E^{u}}
+
+\newtheorem{proposition}{Proposition}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+
+\title{Numerical algorithms in \code{henon\_data}\\[4pt]
+\large What the code computes, why, and with which trade-offs}
+\author{}
+\date{Code state: commit \code{5872737} and task 08, 21 November 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\code{henon\_data} labels orbits of two families of three-dimensional H\'enon maps on parameter grids. For every orbit it
+computes the three Lyapunov exponents, the minimum angles between the invariant subspaces, statistics of the area
+growth in the centre-unstable plane and, as an option, the gap between singular values of Jacobian products. This note
+describes each numerical algorithm, the reason for the choice, its cost and accuracy, its limitations, and the main
+alternatives. The appendix collects the derivations.
+\end{abstract}
+
+\tableofcontents
+
+%======================================================================
+\section{Overview}
+%======================================================================
+
+The generator walks over a grid of map parameters. Each grid point (a pixel) gets one or more orbits from seeded
+initial conditions. For each orbit it runs one forward sweep and, if angles are on, one backward sweep over stored
+segments. All quantities come from these sweeps, so the cost is linear in the orbit length and the memory is bounded
+by the segment length.
+
+\begin{table}[ht]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}lXl@{}}
+\toprule
+Quantity & Algorithm & Section \\
+\midrule
+Orbit, escape & Direct iteration in double precision, escape at $\abs z\ge10$ or NaN & \ref{sec:orbit} \\
+Start points & SplitMix64 hash of (family, $i$, $j$, attempt), uniform box & \ref{sec:start} \\
+$\Lambda_1$, $\Lambda_3$, $\Lambda_2$ & Single tangent vector and single normal vector, sum rule for $\Lambda_2$ & \ref{sec:lyap} \\
+$\beta_1$, $\beta_2$ & Forward and backward single vectors, segments with overlap & \ref{sec:angles} \\
+Area growth in $\Ecu$ & Cofactor identity, record gaps with margins & \ref{sec:area} \\
+Convergence flags & Prefix minima, record-gap drift & \ref{sec:flags} \\
+Singular-value gap & Structured products $P$ and $P^{-T}$, power-of-two scaling, Jacobi rotations & \ref{sec:svgap} \\
+Labels & Thresholds on exponents and angles, confirmation run & \ref{sec:labels} \\
+\bottomrule
+\end{tabularx}
+\caption{The algorithms and where this note describes them.}
+\label{tab:overview}
+\end{table}
+
+Three principles shape the choices.
+\begin{enumerate}
+\item \textbf{Use the structure of the maps.} The Jacobian has only two entries that change. Every product with it costs
+  two or three multiplications, and the inverse needs no linear solve.
+\item \textbf{Work with single vectors.} In three dimensions every invariant subspace that the tests need is a line or
+  a plane. A plane is represented by its unit normal. So four single vectors replace QR factorizations and covariant
+  Lyapunov vectors.
+\item \textbf{Keep results reproducible bit for bit.} The same binary gives the same bits for every thread count and
+  schedule. This turns refactoring into a checkable operation: a change that should not affect the numerics must not
+  change a single bit of the output.
+\end{enumerate}
+
+%======================================================================
+\section{The maps and their Jacobians}\label{sec:maps}
+%======================================================================
+
+Both families have the form
+\begin{equation}
+  x' = y,\qquad y' = z,\qquad z' = f(x,y,z) = M_1 + Bx + M_2y + Az + pz^2 + qy^2z + rz^3 .
+  \label{eq:map}
+\end{equation}
+\begin{itemize}
+\item The quadratic family has $A = q = r = 0$ and $p = -1$: $z' = M_1 + Bx + M_2y - z^2$.
+\item The cubic ``twins'' family~\cite{twins2022} has $M_1 = p = 0$, $q = -1.5$, $r = 2$ and the linear coefficient
+  $C$ of $y$ stored in $M_2$: $z' = Bx + Cy + Az - 1.5y^2z + 2z^3$.
+\end{itemize}
+The Jacobian at a point is a companion matrix:
+\begin{equation}
+  J = \begin{pmatrix} 0&1&0\\ 0&0&1\\ B&c&d \end{pmatrix},\qquad
+  c = \frac{\partial f}{\partial y} = M_2 + 2qyz,\qquad
+  d = \frac{\partial f}{\partial z} = A + 2pz + qy^2 + 3rz^2,\qquad
+  \det J = B .
+  \label{eq:jac}
+\end{equation}
+The code stores only the pair $(c,d)$ (type \code{jac}). The four products that the algorithms need have closed forms
+(Appendix~\ref{app:jac}):
+\begin{align}
+  Jv &= (v_2,\; v_3,\; Bv_1 + cv_2 + dv_3), &
+  J^{-1}v &= \bigl((v_3 - cv_1 - dv_2)/B,\; v_1,\; v_2\bigr), \label{eq:apply1}\\
+  J^{T}v &= (Bv_3,\; v_1 + cv_3,\; v_2 + dv_3), &
+  J^{-T}v &= (v_2 - cs,\; v_3 - ds,\; s),\quad s = v_1/B . \label{eq:apply2}
+\end{align}
+
+\paragraph{Why.} A general $3\times3$ product costs 9 multiplications and 6 additions. Each product above costs at
+most 3 multiplications, 2 additions and, for the inverse, one division. The inverse map is also explicit, so no linear
+system is ever solved.
+
+\paragraph{Limitation.} The code is specific to maps of the form~\eqref{eq:map}. A map with a general Jacobian, or a
+different dimension, needs general matrix code. At that point a library such as Eigen becomes the better choice
+(Section~\ref{sec:libraries}).
+
+%======================================================================
+\section{Floating-point contract and reproducibility}\label{sec:fp}
+%======================================================================
+
+All arithmetic is IEEE~754 double precision ($\eps = 2^{-52}\approx2.2\cdot10^{-16}$). The library target sets
+\code{-ffp-contract=off}, so the compiler never fuses a multiplication and an addition into one rounding step. Fast-math
+options are not used, so the compiler does not reorder floating-point operations.
+
+\paragraph{Why.} With a fixed order of operations, the output depends only on the inputs, the binary and the C
+library. The generator assigns orbits to threads dynamically, but every orbit is computed by one thread from its own
+seed, and no sum runs across orbits. So the output is the same for every thread count and every schedule. The test
+suite and the agent checks use this: a refactoring must reproduce every Parquet column bit for bit.
+
+\paragraph{Trade-offs.}
+\begin{itemize}
+\item Fused multiply-add would be slightly faster and slightly more accurate. It would also make the bits depend on
+  whether the compiler contracts a given expression.
+\item \code{-march=native} (option \code{HENON\_DATA\_NATIVE}, on by default) only tunes the code for the build CPU. A
+  build without it gave the same bits on \code{quad\_test} at both settings of the singular-value gap, with GCC 16.2.
+  This is a measurement on one toolchain, not a guarantee.
+\item The functions \code{log}, \code{asin} and \code{hypot} come from the C library, which does not promise correctly
+  rounded results. A different C library can change the last bits. \code{sqrt} is correctly rounded by IEEE~754.
+\end{itemize}
+
+%======================================================================
+\section{Orbits, start points and escape}\label{sec:orbit}
+%======================================================================
+
+\subsection{Start points}\label{sec:start}
+
+Each orbit starts in a box of half-width $\delta$ (\code{grid.delta}) around a centre: the fixed point $(z_+,z_+,z_+)$
+for the quadratic family, the origin for the cubic family. Here $z_+$ is the larger root of $z^2-\kappa z-M_1=0$ with
+$\kappa = B+M_2-1$. If there is no real root, the centre is the vertex $\kappa/2$. The three offsets come from
+SplitMix64~\cite{steele2014}: the seed is a hash of (family, $i$, $j$, attempt), and the top 53 bits of three
+consecutive outputs give uniform numbers in $[0,1)$.
+
+\paragraph{Why.} The seed of an orbit depends only on its indices. No generator state is shared between threads, and
+an orbit can be recomputed alone (\code{henon\_point}) with the same start.
+
+\paragraph{Alternatives.} A shared Mersenne Twister would need one stream per thread and would make the start depend on
+the schedule. Counter-based generators (Philox, Threefry) have the same stateless property as the hash used here and
+stronger statistical guarantees. For three numbers per orbit that only need to be different and reproducible, the
+statistical quality of SplitMix64 is more than enough.
+
+\paragraph{Limitation.} The seed uses grid indices, not parameter values. Two grids of the same shape give the same
+offsets at the same indices. This is a design choice. It does not bias the labels.
+
+\subsection{Iteration and escape}
+
+The state is iterated directly with~\eqref{eq:map}. After \code{n\_transient} steps of the state alone, \code{n\_relax}
+steps relax the tangent vectors (Section~\ref{sec:lyap}), and then \code{n\_steps} steps are measured. An orbit
+escapes when $\abs z\ge10$ or $z$ is NaN.
+
+\begin{proposition}[Escape bound, Appendix~\ref{app:escape}]
+Let $\abs z$ cross 10 for the first time, so that the two earlier values are below 10. For the quadratic family with
+$\abs{M_1},\abs{M_2},\abs B\le1$, and for the cubic family with $\abs A+\abs C+\abs B\le4$, $\abs z$ then grows at every
+later step without bound.
+\end{proposition}
+
+So the threshold 10 never discards an orbit that would return. All example configs satisfy the parameter bounds. The
+test \code{!(abs(z) < 10)} is true for NaN, so an overflow also counts as an escape.
+
+\paragraph{Accuracy of a chaotic orbit.} Each step adds a rounding error of order $\eps$, and errors grow like
+$e^{\Lambda_1k}$. With $\Lambda_1\approx0.1$, the computed orbit leaves the exact orbit from the same start after a few
+hundred steps. The computed orbit is a pseudo-orbit. For hyperbolic sets, shadowing guarantees an exact orbit close to
+it~\cite{hammel1988}. For the non-hyperbolic attractors studied here, this is not proved. The generator therefore uses
+only time averages and extreme values along the orbit, and the tests compare statistics, except for bit identity
+within one binary.
+
+%======================================================================
+\section{Lyapunov exponents}\label{sec:lyap}
+%======================================================================
+
+\subsection{Method}
+
+The forward sweep carries two unit vectors:
+\begin{align}
+  e_u &\leftarrow \frac{J e_u}{\norm{J e_u}}, &
+  \Lambda_1 &= \frac1n\sum_{k=1}^{n}\ln\norm{J_k e_u}, \label{eq:le1}\\
+  n_{cu} &\leftarrow \frac{J^{-T} n_{cu}}{\norm{J^{-T} n_{cu}}}, &
+  \Lambda_3 &= -\frac1n\sum_{k=1}^{n}\ln\norm{J_k^{-T} n_{cu}}, \label{eq:le3}\\
+  && \Lambda_2 &= \ln\abs B - \Lambda_1 - \Lambda_3 . \label{eq:le2}
+\end{align}
+Here $J_k$ is the Jacobian at the state before measured step $k$, and the norms use the vectors before the step.
+
+\paragraph{Why it works.}
+\begin{itemize}
+\item A generic vector under $J$ turns toward the most expanding direction $\Eu$ and grows at the rate $\Lambda_1$.
+\item A plane maps to a plane, and its normal maps by $J^{-T}$ (the cofactor identity, Appendix~\ref{app:cofactor}).
+  The exponents of the cocycle $J^{-T}$ are $-\Lambda_3\ge-\Lambda_2\ge-\Lambda_1$. A generic normal therefore turns
+  toward the normal of the most expanding plane $\Ecu = \Eu\oplus E^c$ and grows at the rate $-\Lambda_3$.
+\item The sum of the exponents equals the mean of $\ln\abs{\det J} = \ln\abs B$, which is constant. This gives
+  $\Lambda_2$ exactly in terms of the other two.
+\end{itemize}
+The relaxation steps remove the influence of the initial vectors. The error decays like $e^{-(\Lambda_1-\Lambda_2)k}$
+for $e_u$ and like $e^{-(\Lambda_2-\Lambda_3)k}$ for $n_{cu}$.
+
+\subsection{Accuracy}
+
+\begin{itemize}
+\item \textbf{Statistical error.} A finite-time exponent fluctuates around the limit, typically like $n^{-1/2}$, with
+  slow decay near tangencies. This error dominates everything else. The code comments record that at $10^4$ steps the
+  error of $\Lambda_2$ is about $10^{-3}$, the size of the threshold \code{le\_zero}. The generator therefore labels from
+  at least $10^5$ steps and confirms candidates with $10^7$ steps.
+\item \textbf{Error of $\Lambda_2$.} It is the sum of the errors of $\Lambda_1$ and $\Lambda_3$. The sum rule itself adds
+  no error beyond rounding.
+\item \textbf{Rounding.} Each sum has $n$ terms of order $0.1$ to $1$. The accumulated rounding error is at most of order
+  $n\eps$ relative to the sum, that is of order $10^{-9}$ at most in the exponent for $n = 10^7$, and in practice much
+  smaller.
+  Compensated summation is not needed.
+\end{itemize}
+
+\subsection{Alternatives}
+
+\begin{itemize}
+\item \textbf{Benettin's method with QR}~\cite{benettin1980}: iterate three vectors and re-orthonormalize them every step
+  (Gram--Schmidt or Householder). It gives all exponents in any dimension. \code{lyapunov.hpp} implements it with modified
+  Gram--Schmidt as the test reference, and the test ``Analysis single-vector exponents agree with QR'' compares the two.
+  For the production path it costs about three times more and gives nothing that the sum rule does not give.
+\item \textbf{QR on several steps at once, or continuous QR methods}~\cite{dieci1995}: useful for stiff flows and
+  high dimensions. A map in three dimensions with a constant determinant needs neither.
+\end{itemize}
+
+%======================================================================
+\section{Angles between invariant subspaces}\label{sec:angles}
+%======================================================================
+
+\subsection{The subspaces}
+
+For a dissipative map ($\abs B<1$) with $\Lambda_1>\Lambda_2>\Lambda_3$, the tangent space splits into the Oseledets
+lines $\Eu$, $E^c$ and $\Ess$. The tests use two angles:
+\begin{itemize}
+\item $\beta_1$, between the line $\Eu$ and the plane $\Ecs=E^c\oplus\Ess$ (for uniform hyperbolicity with one unstable
+  direction),
+\item $\beta_2$, between the plane $\Ecu=\Eu\oplus E^c$ and the line $\Ess$ (for pseudohyperbolicity).
+\end{itemize}
+For a unit vector $e$ on a line and a unit normal $n$ of a plane, the angle between them satisfies
+$\sin\beta = \abs{e\cdot n}$ (Appendix~\ref{app:angle}).
+
+\subsection{Method}
+
+The forward sweep (Section~\ref{sec:lyap}) gives $e_u$ and $n_{cu}$ at every state. A backward sweep gives the other two
+objects:
+\begin{align}
+  e_{ss} &\leftarrow \frac{J^{-1}e_{ss}}{\norm{J^{-1}e_{ss}}}\quad\text{(backward in time, toward }\Ess\text{)},\\
+  n_{cs} &\leftarrow \frac{J^{T}n_{cs}}{\norm{J^{T}n_{cs}}}\quad\text{(backward in time, toward the normal of }\Ecs\text{)}.
+\end{align}
+Then $\sin\beta_1 = \abs{e_u\cdot n_{cs}}$ and $\sin\beta_2 = \abs{n_{cu}\cdot e_{ss}}$ at every measured state. The
+generator stores the minima, the minimum of $\beta_2$ over the first tenth of the run, and, as an option, histograms of
+$\log_{10}\sin\beta$ on $[-10,0]$.
+
+\paragraph{Segments with overlap.} The backward sweep needs the Jacobians and the forward vectors of the whole stretch
+it covers. The run is cut into segments of \code{segment} steps (default $10^6$). For each segment, the forward sweep
+stores 64 bytes per step (the pair $(c,d)$, $e_u$ and $n_{cu}$) and then runs \code{n\_relax} more steps (the overlap).
+The backward sweep starts from fixed vectors at the end of the overlap, so the vectors have converged before they reach
+the measured part. The forward state is then restored and the next segment starts.
+\begin{itemize}
+\item After the overlap, the convergence error is about
+  \[
+    e^{-(\Lambda_1-\Lambda_2)\,n_{\mathrm{relax}}}\ \text{for } n_{cs}\ (\beta_1),\qquad
+    e^{-(\Lambda_2-\Lambda_3)\,n_{\mathrm{relax}}}\ \text{for } e_{ss}\ (\beta_2).
+  \]
+  With
+  $\Lambda_2-\Lambda_3\approx0.36$ and $n_{\mathrm{relax}} = 10^4$, the error for $\beta_2$ is far below rounding. For
+  $\beta_1$, a small $\Lambda_1-\Lambda_2$ can change the last digits. A test checks the effect of the segment
+  length.
+\item Memory per thread is about $64\,\mathrm{bytes}\times(\code{segment}+\code{n\_relax})$, that is 64\,MB for the
+  default.
+\item The overlap costs $n_{\mathrm{relax}}/\code{segment}$ extra work, 1\% for the default.
+\end{itemize}
+
+\subsection{Why this method}
+
+In three dimensions, every subspace that the tests need is a line or a plane, so each is one vector. The cost is four
+structured vector updates per step, and the angles come from dot products. The method is the three-dimensional case of
+Kuptsov's fast test~\cite{kuptsov2012}, which also combines forward vectors with vectors of the adjoint (transposed)
+system and avoids covariant Lyapunov vectors.
+
+\subsection{Alternatives}
+
+\begin{itemize}
+\item \textbf{Covariant Lyapunov vectors} (Ginelli et al.~\cite{ginelli2007}): a forward QR sweep stores the triangular
+  factors, and a backward sweep recovers all covariant vectors. It works in any dimension and gives all angles, at
+  $O(d^3)$ work and $O(d^2)$ memory per step. Here it would cost several times more than four single vectors. See also
+  the review of Kuptsov and Parlitz~\cite{kuptsov2012clv}.
+\item \textbf{Intersection of forward and backward Lyapunov subspaces} (Wolfe and Samelson~\cite{wolfe2007}): equivalent
+  information, also more work in this setting.
+\item \textbf{Angles between stable and unstable manifolds along orbits} (Lai et al.~\cite{lai1993}): the classical test
+  for planar maps. The present method is its tangent-space version.
+\end{itemize}
+
+\subsection{Limitations}
+
+\begin{itemize}
+\item \textbf{Transversality is not domination.} A positive minimum $\beta_2$ shows that $\Ecu$ and $\Ess$ stay apart.
+  Domination implies this, but the converse fails: two directions can stay perpendicular and grow at the same rate.
+  The generator combines the angle with $\Lambda_2-\Lambda_3>\code{le\_zero}$, as in~\cite{twins2022}. The singular-value
+  gap (Section~\ref{sec:svgap}) tests the separation of rates directly.
+\item \textbf{A minimum over a finite orbit is a sample.} Tangencies are rare events. In the grid study (four
+  $41\times41$ grids), the minimum for non-PH orbits fell about one decade per decade of orbit length, roughly like
+  $1/N$, while PH orbits kept their minimum. The angle label changed for 76 to 119 pixels per grid between $10^5$ and
+  $10^7$ steps, which is why candidates get a confirmation run.
+\item \textbf{The cutoff} $\beta_{\min} = 10^{-4}$ (\code{beta\_min}) is a convention from~\cite{twins2022}. In the grid
+  study, 1--2\% of the quadratic-map pixels and 7\% of the twins pixels had a minimum within one decade of the cutoff
+  at $10^7$ steps.
+\item \textbf{Unresolved gaps.} If $\Lambda_1-\Lambda_2$ or $\Lambda_2-\Lambda_3$ is not above \code{le\_zero}, the
+  corresponding vectors do not converge to a well-defined direction. The labels then drop that angle.
+\item \textbf{One orbit per start.} Coexisting attractors in one pixel are seen only through different attempts.
+\end{itemize}
+
+%======================================================================
+\section{Area growth in the centre-unstable plane}\label{sec:area}
+%======================================================================
+
+\subsection{The area increment}
+
+By the cofactor identity (Appendix~\ref{app:cofactor}), a plane with unit normal $n$ has its area multiplied by
+$\abs{\det J}\,\norm{J^{-T}n}$. With the normal $n_{cu}$ of the forward sweep, the log-area increment of $\Ecu$ at step
+$k$ is
+\begin{equation}
+  a_k = \ln\abs B + \ln\norm{J_k^{-T}n_{cu}},\qquad A(0)=0,\qquad A(k) = A(k-1)+a_k .
+\end{equation}
+This costs no extra product: the norm is the one that the forward sweep already computes for $\Lambda_3$. The mean of
+$a_k$ is $\ln\abs B-\Lambda_3=\Lambda_1+\Lambda_2$.
+
+\subsection{From an average to a uniform statement}
+
+Pseudohyperbolicity needs uniform area expansion: there are $\lambda>0$ and $C\ge0$ with
+\begin{equation}
+  A(k+m)-A(k)\ \ge\ \lambda m - C\qquad\text{for all }k,m\ge0 .
+  \label{eq:uniform}
+\end{equation}
+The condition $\Lambda_1+\Lambda_2>0$ is only the average. It holds also on attractors that contain area-contracting
+periodic orbits, which the orbit visits for long times near tangencies.
+
+\paragraph{Record gaps.} Let $A_\varepsilon(k)=A(k)-\varepsilon k$ with a margin $\varepsilon\ge0$. A step $k$ is a
+record if $A_\varepsilon(k)$ exceeds its value at every earlier step. Step 0 is the first record, and a tie is not a
+record. The statistic $G_\varepsilon(N)$ is the longest gap between consecutive records up to step $N$, including the
+open gap from the last record to $N$.
+
+\begin{proposition}[Appendix~\ref{app:gaps}]\label{prop:gaps}
+If~\eqref{eq:uniform} holds with $\lambda>\varepsilon$, then every record gap is at most
+$\lfloor C/(\lambda-\varepsilon)\rfloor+1$, for every orbit length $N$.
+\end{proposition}
+
+So under uniform expansion the gaps stay bounded as $N$ grows. A long stay near an area-contracting orbit produces a
+long gap, and longer orbits find closer and longer stays. The generator therefore compares $G_\varepsilon$ at the prefix
+$P=\lfloor n/10\rfloor$ and at $n$, and flags \code{area\_drift} when $G_\varepsilon(n)-G_\varepsilon(P)\ge3$.
+
+\subsection{Algorithm}
+
+\begin{algorithm}[ht]
+\caption{Record-gap tracker for one margin $\varepsilon$}
+\begin{algorithmic}[1]
+\State $d\gets0$, $t\gets0$, $G\gets0$ \Comment{$d = A_\varepsilon(k)$ minus the current record}
+\For{$k=1,\dots,n$}
+  \State $d\gets d+(a_k-\varepsilon)$
+  \If{$d>0$} \Comment{strict: a tie is not a record}
+    \State $G\gets\max(G,\,k-t)$, \quad $d\gets0$, \quad $t\gets k$
+  \EndIf
+  \If{$k=P$} \State store $\max(G,\,P-t)$ \EndIf
+\EndFor
+\State store $\max(G,\,n-t)$
+\end{algorithmic}
+\end{algorithm}
+
+\begin{itemize}
+\item \textbf{Cost:} one addition and one comparison per step and margin, $O(1)$ memory. The grid study measured
+  about 2.5\,ns per step for three margins, against about 74\,ns for the whole analysis.
+\item \textbf{Rounding:} the tracker accumulates the distance from the current record, not the whole sum $A_\varepsilon$.
+  The rounding error then builds up only within one gap. With the whole sum, the error grows with $n$, and a near tie can
+  register as a false record. A review found such a case: a margin near $1.58\cdot10^{-3}$ on the $B=0.7$ reference
+  orbit gave the gaps 86/88 with exact summation and with this form, and 86/86 with the whole sum.
+\end{itemize}
+
+\paragraph{Margins.} The margins are fractions of the pilot rate: $\varepsilon_m = f_m\bar a$ with
+$\bar a=\Lambda_1+\Lambda_2$ from the pilot run and $f_m\in\{0,\tfrac18,\tfrac14\}$ by default. A relative margin makes
+the test comparable across maps with different rates. The flag uses $f=\tfrac14$.
+
+\subsection{Why this test, and the alternatives}
+
+The grid study compared several statistics on the confirmed PH pixels between $10^6$ and $10^7$ steps.
+\begin{itemize}
+\item \textbf{Record-gap drift.} Its values are bimodal: at $\bar a/4$, 317 pixels drift by 0 to 2 steps, 113 by 10 or
+  more, and only 3 lie in between. The cutoff 3 sits in the empty valley. A drift of 1 or 2 steps is the period-two
+  granularity of the gaps. All 68 area-chaotic pixels ($\Lambda_1+\Lambda_2\le0$) fail every area test.
+\item \textbf{Sliding windows} $\min_i A(i+\tau)-A(i)$ with a fixed $\tau$ (cost $O(n)$ per $\tau$ with a monotone
+  queue). At $B=0.5$, $\tau=1600$ flagged 38\% of the PH-labelled pixels against 73\% for the drift: the negative
+  stretches are longer than $\tau$. A shorter $\tau=400$ flagged 76\%, but also 6--8\% at $B=0.6$ and 0.7 and 20\% of
+  the twins. A fixed window length has no good value.
+\item \textbf{Best-plane area} $\ln(s_1s_2)$ of Jacobian products of length $L$ (Section~\ref{sec:svgap}): 35\% at
+  $L=1000$ and $B=0.5$, the same fixed-length problem.
+\item \textbf{Block quantiles} of restarted maxima: too noisy with ten $10^6$-step blocks. It flagged 91 pixels that do
+  not drift.
+\item \textbf{Search for area-contracting periodic orbits}: strong evidence when it succeeds, but expensive and never
+  complete.
+\end{itemize}
+
+\subsection{Limitations}
+
+\begin{itemize}
+\item A finite orbit cannot prove~\eqref{eq:uniform}. The drift detects failures that grow between $n/10$ and $n$. A
+  failure on longer time scales stays hidden.
+\item The test compares only two horizons. In the grid study, the drift from $10^5$ to $10^6$ disagreed with the drift
+  from $10^6$ to $10^7$ for 14\% of the pixels. The flag is therefore computed only at the label horizon, normally
+  $10^7$ steps.
+\item The margin matters near the boundary: for 1--12\% of the pixels per grid, the gaps were stable at $\bar a/8$ and
+  drifted at $\bar a/4$. The output stores all margins.
+\end{itemize}
+
+%======================================================================
+\section{Convergence flags}\label{sec:flags}
+%======================================================================
+
+The label horizon $H$ is \code{confirm\_steps} when confirmation is on and \code{n\_steps} otherwise. Only a
+pseudohyperbolic label decided at $H$ gets the two flags. All other rows have null flags.
+\begin{itemize}
+\item \code{beta2\_unresolved}: true when $\sin\min\beta_2 < r\,\sin\min_{\text{prefix}}\beta_2$ with $r=0.8$. The minimum
+  is still falling, so the angle label is not settled.
+\item \code{area\_drift}: the test of Section~\ref{sec:area} at $f=\tfrac14$.
+\end{itemize}
+A reader takes ``PH'' to mean: regime pseudohyperbolic and both flags false.
+
+\paragraph{Why.} Both flags are cheap diagnostics of convergence in orbit length. In the grid study, the three-way rule
+(fail, pass, unresolved) marked 8 of the 30 PH-labelled twins pixels as unresolved, and 5 of the 6 drifting twins pixels
+were among them.
+
+\paragraph{Limitation.} A comparison of two points ($n/10$ and $n$) is a crude convergence test. Ratios of minima alone
+are poor classifiers: neighbouring pixels disagreed in 25--42\% of the pairs. They are useful only to mark labels as
+unsettled.
+
+%======================================================================
+\section{Singular-value gap of Jacobian products}\label{sec:svgap}
+%======================================================================
+
+\subsection{The criterion}
+
+Let $D f^L(x) = J_L\cdots J_1$ be the product of $L$ Jacobians along the orbit from $x$, with singular values
+$s_1\ge s_2\ge s_3$. Bochi and Gourmelon~\cite{bochi2009} proved that, over a compact invariant set such as the
+attractor, a dominated splitting of index 2 (here $\Ecu\oplus\Ess$) exists if and only if there are $\eta>0$ and $C\ge1$ with
+\begin{equation}
+  \delta_L(x) = \ln s_2 - \ln s_3 \ \ge\ \eta L - \ln C\qquad\text{for all }x\text{ and }L .
+\end{equation}
+Unlike the angle, this tests the separation of growth rates directly, and it needs no splitting. The generator
+computes $\delta_L$ on aligned blocks of $L=\code{sv\_gap\_product\_steps}$ measured steps and stores the minimum over
+the blocks that end by $P$ and by $n$. The option is off by default.
+
+\subsection{Products and rescaling}
+
+\code{jacobian\_product} keeps two products, both multiplied on the left:
+\begin{equation}
+  P \leftarrow JP,\qquad Q\leftarrow J^{-T}Q,\qquad\text{so that } Q = P^{-T}.
+\end{equation}
+By the structure~\eqref{eq:jac}, $JP$ copies two rows of $P$ and forms one new row, and $J^{-T}Q$ forms one scaled row and
+updates two rows. Each costs at most nine multiplications per step.
+
+The entries grow exponentially: those of $Q$ like $e^{-\Lambda_3L}$. Without scaling, the Gram matrix of $Q$ overflows
+near $L=500$ when $\Lambda_3\approx-0.7$. Each product is therefore rescaled by a power of two
+(\code{std::ilogb}, \code{std::scalbn}) when its largest entry leaves $[2^{-16},2^{16}]$, and the exponent is kept.
+\begin{itemize}
+\item A power of two changes only the floating-point exponent, so the scaling is exact as long as no entry underflows.
+  An entry that small relative to the largest has no effect on the norm.
+\item Division by the largest entry would add a rounding error at every rescale.
+\item The check runs every step. Checking every few steps would also be exact and slightly cheaper.
+\end{itemize}
+
+\subsection{From the products to the singular values}
+
+\begin{equation}
+  \ln s_1 = \ln\norm P,\qquad
+  \ln s_3 = -\ln\norm Q,\qquad
+  \ln s_2 = L\ln\abs B - \ln s_1 - \ln s_3,\qquad
+  \delta_L = \ln s_2-\ln s_3 ,
+\end{equation}
+where $\norm\cdot$ is the largest singular value and the saved exponents are added as multiples of $\ln2$.
+\begin{itemize}
+\item The singular values of $P^{-T}$ are $1/s_3\ge1/s_2\ge1/s_1$, so $\norm Q = 1/s_3$.
+\item $s_1s_2s_3 = \abs{\det P} = \abs B^L$ gives $s_2$ (Appendix~\ref{app:s2}).
+\item \textbf{Why not an SVD of $P$:} a backward-stable SVD computes $s_3$ with an absolute error of order $\eps s_1$.
+  The ratio $s_1/s_3\approx e^{(\Lambda_1-\Lambda_3)L}$ exceeds $1/\eps$ for $L$ of order 100, so $s_3$ would be lost.
+  The inverse transpose turns the smallest singular value into the largest one, which is computed to full relative
+  accuracy.
+\end{itemize}
+
+\subsection{The largest eigenvalue of a \texorpdfstring{$3\times3$}{3x3} Gram matrix}
+
+$\norm M^2$ is the largest eigenvalue of the Gram matrix $G=MM^T$. Forming $G$ squares the condition number, but this
+does not hurt the largest eigenvalue: a backward-stable eigensolver returns the eigenvalues of $G+E$ with
+$\norm E\le c\,\eps\norm G$, so by Weyl's inequality the error of $\lambda_{\max}=\norm G$ is at most $c\,\eps\lambda_{\max}$.
+
+\paragraph{Cyclic Jacobi rotations (current code).} Each rotation in the plane $(p,q)$ sets $g_{pq}$ to zero
+(Appendix~\ref{app:jacobi},~\cite{golub2013}). A sweep rotates the pairs $(0,1)$, $(0,2)$ and $(1,2)$. The loop stops
+when the off-diagonal sum of squares is below $\eps^2$ times the diagonal sum of squares, or after 8 sweeps. The
+rotation needs $\sqrt{h^2+g_{pq}^2}$ (Appendix~\ref{app:jacobi}). Because the products are rescaled, the Gram entries
+stay below about 12, so the sum of squares cannot overflow. The code uses a plain square root and calls
+\code{std::hypot} only when the sum underflows. Without that fallback, a pair with exactly equal diagonal entries and
+an off-diagonal entry below about $10^{-154}$ would give an infinite tangent and NaN.
+
+\paragraph{Why the closed form was replaced.} The earlier code used the trigonometric solution of the characteristic
+cubic~\cite{smith1961}. After centring and scaling, $H=(G-mI)/p$ has $\operatorname{tr}H=0$ and
+$\operatorname{tr}H^2=6$, its eigenvalues are $2\cos(\theta+2\pi j/3)$ with $\theta=\tfrac13\arccos(\det H/2)$, and
+$\lambda_{\max}=m+2p\cos\theta$.
+\begin{itemize}
+\item When the two largest eigenvalues nearly coincide, $\det H/2$ is near $-1$, where $\arccos$ has an infinite slope:
+  $\arccos(-1+\eta)\approx\pi-\sqrt{2\eta}$. A rounding error $\eta\sim\eps$ then becomes an error of order
+  $\sqrt{\eps}\approx10^{-8}$ in $\theta$, and in $\lambda_{\max}$. This is a loss of half of the digits.
+\item In the usual case the largest eigenvalue is far above the others. Then $\det H/2$ is near $+1$, $\theta$ is near
+  0, and $\partial\lambda_{\max}/\partial\theta = -2p\sin\theta$ is small. The loss falls on the two smaller eigenvalues,
+  which the code does not use. This is why the golden tests did not see the problem.
+\item For a nearly scalar $G$, the scale $p$ underflows to zero, and the result is NaN. A review found this for
+  $\code{quadratic}(4\cdot10^{-163},0,0.7)$ with $L=3$.
+\end{itemize}
+
+\begin{table}[ht]
+\centering
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Relative separation of the two largest & Closed form & Cyclic Jacobi & Jacobi sweeps \\
+\midrule
+$10^{-2}$  & $1.5\cdot10^{-15}$ & $5.2\cdot10^{-16}$ & $\le4$ \\
+$10^{-4}$  & $1.7\cdot10^{-13}$ & $3.6\cdot10^{-16}$ & $\le3$ \\
+$10^{-8}$  & $1.8\cdot10^{-9}$  & $3.8\cdot10^{-16}$ & $\le3$ \\
+$10^{-12}$ & $4.0\cdot10^{-9}$  & $3.1\cdot10^{-16}$ & $\le3$ \\
+0          & $3.5\cdot10^{-9}$  & $3.8\cdot10^{-16}$ & $\le2$ \\
+\bottomrule
+\end{tabular}
+\caption{Worst absolute error of $\ln s_{\max}$ over 300 random $3\times3$ matrices per row, against 50-digit
+reference values (NumPy and mpmath, same algorithms as the C++ code).}
+\label{tab:jacobi}
+\end{table}
+
+On a case with nearly equal $s_2$ and $s_3$, the gap is $2.00000017\cdot10^{-10}$ in 80-digit arithmetic. Jacobi gives
+$1.999997\cdot10^{-10}$, and the closed form gives 0. On \code{quad\_test} at $L=50$, the change of method moved 66 stored
+gap values by at most $7.1\cdot10^{-15}$: the closed form was accurate on the real data, and the weak cases did not
+occur there.
+
+\paragraph{Alternatives for the eigenvalue.}
+\begin{itemize}
+\item \textbf{Eigen} \code{SelfAdjointEigenSolver<Matrix3d>}: \code{compute()} tridiagonalizes and runs implicit
+  symmetric QR. It is backward-stable, like Jacobi. \code{computeDirect()} uses the same closed form as before, and the
+  Eigen documentation notes that it can be less accurate. See Section~\ref{sec:libraries}.
+\item \textbf{Hybrid methods} (Kopp~\cite{kopp2008}): the closed form with a fallback to an iterative method when it is
+  ill-conditioned. Faster on average, with two code paths.
+\item \textbf{Power iteration}: converges slowly exactly when the two largest eigenvalues are close, the hard case.
+\end{itemize}
+
+\paragraph{Clamp.} Since $s_2\ge s_3$, the code sets a negative $\delta_L$ to 0. A negative value can still come from
+rounding: for $s_2=s_3$ exactly, the logarithms give $-1.1\cdot10^{-16}$ with any eigensolver. The absolute rounding
+error of $\delta_L$ is about $\eps$ times the largest $\abs{\ln s_i}$, near $10^{-15}$ for logarithms of order one.
+
+\subsection{Alternatives for the products}
+
+\begin{itemize}
+\item \textbf{QR accumulation in the log domain}, as in Benettin's method: it gives the exponents of the product through
+  the diagonal of the triangular factors. For finite $L$ these are not the singular values of the product. They differ
+  by terms of order one in $\ln s_i$.
+\item \textbf{Product SVD and graded QR}~\cite{stewart1995}: accurate for all singular values of a long product without
+  forming it. More work, and the gap needs only the largest singular values of $P$ and $P^{-T}$.
+\item \textbf{Exterior powers}: $s_1s_2=\norm{\Lambda^2P}$. In three dimensions $\Lambda^2P$ is the cofactor matrix
+  $\det(P)\,P^{-T}$, so this is exactly what $Q$ provides.
+\end{itemize}
+
+\subsection{Limitations}
+
+\begin{itemize}
+\item \textbf{Aligned blocks.} The blocks start every $L$ steps. The minimum over aligned blocks is at least the minimum
+  over all starting points. A near-tangency that straddles two blocks is seen by each block only in part. Sliding blocks
+  would cost $L$ times more.
+\item \textbf{The block length matters.} A block shorter than the time needed to pass a small angle shows a small gap
+  even for PH orbits. In the grid study, $L=20$ flagged 16 of 124 PH pixels at $B=0.7$, while $L=30$ or 50 normalized by
+  $L(\Lambda_2-\Lambda_3)$ separated the classes (pooled AUC 0.9998 for $L=30$).
+\item \textbf{The same events as the angle.} On these maps the minimum gap follows the angle: the fit
+  $M_L\approx s\,[L(\Lambda_2-\Lambda_3)+\ln\min\sin\beta_2]-a$ had slope 0.89 and $R^2=0.93$ at $L=50$. Domination
+  fails here through tangencies. The two tests would differ on a map where it fails through equal rates without a
+  tangency. The fit is an empirical law with a heuristic derivation, not a theorem.
+\item \textbf{Cost.} On \code{quad\_test} with one thread, the run takes $1.52\cdot10^{11}$ instructions with the gap
+  off and $2.18\cdot10^{11}$ at $L=50$. The change from the closed form to Jacobi raised the overhead of the gap from
+  about $5.8\cdot10^{10}$ to $6.6\cdot10^{10}$ instructions, about 4\% of the run. A review timed a full analysis
+  with angles on one core: Jacobi made it 9\% slower at $L=50$ and 53\% slower at $L=10$, because short products
+  need the eigenvalue more often. Most of that time was in \code{std::hypot}. With the plain square root (the current
+  code), the overhead against the closed form is about 28\% at $L=10$ and within the run-to-run variation (about
+  6\%) at $L=50$. With 16 threads on 8 cores the
+  wall time did not change measurably, most likely because the second hardware thread of each core fills idle slots.
+\end{itemize}
+
+%======================================================================
+\section{Labels}\label{sec:labels}
+%======================================================================
+
+\begin{table}[ht]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}lX@{}}
+\toprule
+Regime & Rule, in priority order \\
+\midrule
+escaped & $\abs z\ge10$ or NaN \\
+regular & $\Lambda_1<\code{le\_zero}$ \\
+hyperbolic & $\Lambda_2<-\code{le\_zero}$ and $\min\beta_1>\beta_{\min}$, or $\Lambda_2>\code{le\_zero}$ and
+  $\min\beta_2>\beta_{\min}$ \\
+pseudohyperbolic & $\Lambda_1+\Lambda_2>0$ and $\min\beta_2>\beta_{\min}$ \\
+chaotic & none of the above \\
+\bottomrule
+\end{tabularx}
+\caption{The labels. Defaults: $\code{le\_zero}=10^{-3}$, $\beta_{\min}=10^{-4}$.}
+\end{table}
+
+An angle enters a rule only if its exponent gap exceeds \code{le\_zero}. A pseudohyperbolic or hyperbolic label from the
+pilot run ($10^5$ steps) is confirmed by a run of \code{confirm\_steps} ($10^7$) from the same start. The other labels
+are not confirmed: a failed angle test cannot pass on a longer run, but labels that come from the exponents alone
+(regular, and chaotic because $\Lambda_1+\Lambda_2\le0$) can change.
+
+\paragraph{Why these thresholds.} $\code{le\_zero}=10^{-3}$ is above the finite-time error of the exponents at $10^5$
+steps and below the gaps of the attractors of interest. The twins of~\cite{twins2022} have $\Lambda_2\approx1.3\cdot10^{-4}$,
+which the threshold treats as zero. $\beta_{\min}=10^{-4}$ follows~\cite{twins2022}.
+
+\paragraph{Limitations.} The labels are finite-time and threshold-based. Near a boundary, a pixel can change its label
+with the orbit length or the start. The flags of Section~\ref{sec:flags} mark the unsettled ones.
+
+%======================================================================
+\section{Angles and areas, or singular values?}\label{sec:compare}
+%======================================================================
+
+The products of Section~\ref{sec:svgap} give $s_1$, $s_2$ and $s_3$ of every block. Could they replace the angles and
+the area statistics? This section compares the two routes by speed, accuracy and closeness to the theory.
+
+\subsection{Speed}
+
+\begin{table}[ht]
+\centering
+\small
+\begin{tabular}{@{}lrl@{}}
+\toprule
+Piece & ns per step & Memory \\
+\midrule
+Map step and Jacobian & 8.6 & none \\
+Forward pass ($\Lambda_1$, $\Lambda_3$, area increment), map included & 33.1 & none \\
+Record gaps, three margins & $+2.5$ & none \\
+Angle backward sweep ($\beta_1$, $\beta_2$, prefix, histograms) & $+41$ & 64\,B per step of a segment \\
+Singular-value gap, one product length & $+32$ to $+37$ & none \\
+\bottomrule
+\end{tabular}
+\caption{Cost on one core, from the benchmark of the grid study (commit \code{087759a}, $10^7$ steps). The gap was
+timed with the closed-form eigenvalue. The range includes the measured extra cost of Jacobi at $L=50$.}
+\label{tab:cost}
+\end{table}
+
+\begin{itemize}
+\item \textbf{The forward pass is needed in both routes.} Exponents from block products have a bias of order $c_i/L$
+  (about $0.7/50=0.014$ at $L=50$), far above \code{le\_zero}. The record gaps need the area increment of every step
+  along $\Ecu$, which only the forward normal gives.
+\item \textbf{Angles route} (current default): $33+2.5+41\approx77$\,ns per step and 64\,MB per thread for the
+  segments.
+\item \textbf{Singular-value route} (forward pass, record gaps, one gap length): $33+2.5+35\approx71$\,ns per step and
+  no stored segments. That is about 8\% faster. With two lengths, as the grid study recommends for robustness
+  ($L=30$ and 50), it is about $106$\,ns and slower than the angles.
+\item The same products also give the gap $\ln s_1-\ln s_2$ for the splitting of index 1, which the hyperbolic label
+  with one unstable direction needs. No extra work is needed for it.
+\end{itemize}
+So neither route is much faster. The real difference is memory: the singular-value route streams and stores nothing,
+which matters for many threads or higher dimensions.
+
+\subsection{Accuracy}
+
+\begin{itemize}
+\item \textbf{Rounding:} both are accurate to near machine precision for what they compute. $\sin\beta$ has an absolute
+  error near $10^{-16}$, and $\delta_L$ near $10^{-15}$ times the size of the logarithms.
+\item \textbf{Approximation:} the angles use vectors that converge to the Oseledets subspaces. The convergence error is
+  negligible for $\beta_2$ after the overlap, but the angle is undefined when the exponent gap is not resolved. The gap
+  is exact for the finite product. Nothing has to converge.
+\item \textbf{Sampling} (the dominant error): the angle is sampled at every step. Aligned blocks give one product per
+  $L$ steps and can split a near-tangency between two blocks. Both minima depend on the orbit length.
+\item \textbf{In practice} both separate the classes well on these maps. The angle cutoff sits in a nearly empty band,
+  and the normalized gap $g_{30}=M_{30}/(30(\Lambda_2-\Lambda_3))$ reached a pooled AUC of 0.9998. The two minima follow
+  the same events (Section~\ref{sec:svgap}). The angle is a little sharper, and it costs nothing extra per sample.
+\end{itemize}
+
+\subsection{Closeness to the theory}
+
+\begin{itemize}
+\item \textbf{Domination (D).} The singular-value gap is the Bochi--Gourmelon characterization itself: a uniform bound
+  $\delta_L\ge\eta L-\ln C$ over the attractor is equivalent to domination. A small $\delta_L$ on a block is also a
+  rigorous one-sided statement: no splitting separates the rates over that block by more than $e^{\delta_L}$. The angle
+  tests transversality, which is necessary for domination but not sufficient.
+\item \textbf{Area expansion (V).} For an invariant splitting, one length suffices: if the area of $\Ecu$ grows over $L$
+  steps by a factor above 1 from every point of the attractor, (V) holds. The record gaps are a detector: bounded under
+  (V) (Proposition~\ref{prop:gaps}), so growing gaps refute (V) statistically. Bounded gaps along one orbit prove nothing.
+\item \textbf{Proofs.} Along one orbit, neither route is a proof. A computer-assisted proof needs uniformity over the
+  whole attractor: a covering by boxes, interval arithmetic, and invariant cone fields checked at one iterate, which
+  give domination and expansion at once. The finite-product view of the singular-value route is the natural start for
+  such a proof. A gap at a single length is not enough by itself: there are cocycles with a gap at length 1 and none at
+  even lengths.
+\end{itemize}
+
+\subsection{Recommendation}
+
+Keep the angles for the labels: they sample every step, they are comparable with the literature~\cite{twins2022}, and
+they locate the tangencies. Keep the record gaps for (V): they are the cheapest and the best detector in the grid study.
+Keep the singular-value gap as the theory-backed cross-check at $L=30$ or 50, normalized by $L(\Lambda_2-\Lambda_3)$.
+Move the domination test to the gap only if the memory of the backward sweep becomes the limit.
+
+%======================================================================
+\section{Linear algebra: hand-written code or a library}\label{sec:libraries}
+%======================================================================
+
+\begin{itemize}
+\item \textbf{Vector updates, normalization, angles.} Hand-written. The structured products are cheaper than a general
+  $3\times3$ product, vectors of length three gain little from SIMD, and a library with expression templates chooses its
+  own order of operations. That order can change between library versions, which would break the bit-for-bit contract
+  of Section~\ref{sec:fp}.
+\item \textbf{The $3\times3$ symmetric eigenvalue.} The only non-trivial algorithm. A library solver (Eigen
+  \code{compute()}) is a valid alternative to the hand-written Jacobi method. It would add a dependency to a header-only
+  library for one function. An Eigen-based test that compares the two on random and nearly repeated matrices would add an
+  independent check without that dependency.
+\item \textbf{Beyond these maps.} For other dimensions or general Jacobians, the structure of~\eqref{eq:jac} is lost, and
+  fixed-size matrices from Eigen pay off.
+\end{itemize}
+
+%======================================================================
+\section{Verification}\label{sec:verification}
+%======================================================================
+
+The tests check properties with known answers, not only earlier outputs.
+\begin{itemize}
+\item \textbf{Independent references:} Benettin's method with Gram--Schmidt for the exponents, a backward QR for the
+  backward vectors, a pure-Python implementation for the golden values of the record gaps and the singular-value gaps.
+\item \textbf{Identities:}
+  \begin{itemize}
+  \item the exponents sum to $\ln\abs B$;
+  \item area, line stretch and angle recover the determinant along an orbit;
+  \item at a fixed point the area rate equals $\ln\abs{\mu_1\mu_2}$;
+  \item the twins map has an exact symmetry;
+  \item $P^TQ=I$ on a 10-step block (residual $3\cdot10^{-14}$).
+  \end{itemize}
+\item \textbf{Exact answers for products:}
+  \begin{itemize}
+  \item for a constant Jacobian, $\ln s_i(L) = L\ln\abs{\mu_i}+c_i$ with constants $c_i$ from the left and right
+    eigenvectors, checked at $L=1000$ to $10^{-9}$;
+  \item a repeated singular value gives a zero gap;
+  \item a nearly repeated case matches its 80-digit value to $10^{-14}$.
+  \end{itemize}
+\item \textbf{Consistency:} the prefix minima equal the final minima of shorter runs from the same start, bit for bit.
+  The results do not depend on the segment length.
+\item \textbf{Mutation checks:} deliberate errors in the formulas (a sign in $J^{-T}$, $J^{-1}$ in place of $J^{-T}$, a
+  missing $\ln\abs B$, a wrong prefix) must make a test fail.
+\end{itemize}
+
+%======================================================================
+\section{Summary}
+%======================================================================
+
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright}p{2.6cm}>{\raggedright}p{2.9cm}>{\raggedright}p{3.1cm}X@{}}
+\toprule
+Algorithm & Cost & Main limitation & Main alternative \\
+\midrule
+Structured Jacobian products & $\le3$ mult.\ per product & specific to~\eqref{eq:map} & general $3\times3$ matrices \\
+Single vectors for $\Lambda_i$ & 2 vectors per step & statistical error $\sim n^{-1/2}$ & Benettin with QR \\
+Single vectors for angles & 2 more vectors, 64\,B/step stored & finite-sample minimum, transversality only & covariant Lyapunov vectors \\
+Record gaps & 1 add per margin & two horizons, finite orbit & sliding windows, block statistics \\
+Singular-value gap & 2 products, 1 eigenvalue per block & aligned blocks, length choice & product SVD, sliding blocks \\
+Jacobi for $\lambda_{\max}$ & $\le4$ sweeps per norm, two norms per block & slower than the closed form & closed form, Eigen QR solver \\
+SplitMix64 seeds & 7 SplitMix64 steps per orbit & offsets repeat across equal grids & Philox, Threefry \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+%======================================================================
+\appendix
+\section{Derivations}
+%======================================================================
+
+\subsection{Inverse and transposed Jacobians}\label{app:jac}
+
+From~\eqref{eq:jac}, $Jv=w$ means $w_1=v_2$, $w_2=v_3$ and $w_3=Bv_1+cv_2+dv_3$. Solving for $v$ gives
+$J^{-1}w=\bigl((w_3-cw_1-dw_2)/B,\,w_1,\,w_2\bigr)$. The transpose is
+\[
+  J^T=\begin{pmatrix}0&0&B\\1&0&c\\0&1&d\end{pmatrix},\qquad
+  J^{-T}=\begin{pmatrix}-c/B&1&0\\-d/B&0&1\\1/B&0&0\end{pmatrix},
+\]
+which gives~\eqref{eq:apply2}. One checks $J^TJ^{-T}=I$ directly.
+
+\subsection{Area of a plane and its normal (cofactor identity)}\label{app:cofactor}
+
+For an invertible $J$ and vectors $u,v\in\mathbb R^3$,
+\[
+  (Ju)\times(Jv)=\operatorname{cof}(J)\,(u\times v)=\det(J)\,J^{-T}(u\times v).
+\]
+The area of the parallelogram spanned by $u,v$ is $\norm{u\times v}$, and $u\times v$ is normal to their plane. With the
+unit normal $n=(u\times v)/\norm{u\times v}$, the area ratio is $\abs{\det J}\,\norm{J^{-T}n}$, and the normal of the
+image plane is $J^{-T}n/\norm{J^{-T}n}$. With $\det J=B$ this gives the area increment of Section~\ref{sec:area} and the
+update of $n_{cu}$ in Section~\ref{sec:lyap}.
+
+\subsection{Angle between a line and a plane}\label{app:angle}
+
+Write a unit vector $e$ as $e=e_\parallel+(e\cdot n)\,n$ with $e_\parallel$ in the plane. The angle $\beta$ between $e$
+and the plane satisfies $\sin\beta=\abs{e\cdot n}$ and $\cos\beta=\norm{e_\parallel}$.
+
+\subsection{The determinant gives \texorpdfstring{$s_2$}{s2}}\label{app:s2}
+
+For any $3\times3$ matrix, $s_1s_2s_3=\abs{\det P}$. Here $\det P=\prod_k\det J_k=B^L$. Hence
+$\ln s_2=L\ln\abs B-\ln s_1-\ln s_3$. The singular values of $P^{-T}$ are the reciprocals of those of $P$, so
+$\norm{P^{-T}}=1/s_3$.
+
+\subsection{Escape bound}\label{app:escape}
+
+Let $Z=\abs{z_k}\ge10$ be the first crossing, with $\abs{z_{k-1}},\abs{z_{k-2}}<10\le Z$. The next value is
+$z_{k+1}=f(z_{k-2},z_{k-1},z_k)$.
+\begin{itemize}
+\item Quadratic family, $\abs{M_1},\abs{M_2},\abs B\le1$:
+  $\abs{z_{k+1}}\ge Z^2-\abs{M_1}-\abs B\abs{z_{k-2}}-\abs{M_2}\abs{z_{k-1}}\ge Z^2-1-2Z>Z$ for $Z>(3+\sqrt{13})/2\approx3.3$.
+\item Cubic family, $\abs A+\abs C+\abs B\le4$, with $\abs{z_{k-1}},\abs{z_{k-2}}\le Z$:
+  $\abs{z_{k+1}}\ge\abs{z_k}\,(2Z^2-1.5\,z_{k-1}^2)-(\abs A+\abs C+\abs B)Z\ge0.5Z^3-4Z>Z$ for $Z^2>10$.
+\end{itemize}
+In both cases the new value exceeds the two values before it, so the same bound applies at the next step. By induction
+$\abs z$ increases at every step, faster than geometrically.
+
+\subsection{Bounded record gaps under uniform expansion}\label{app:gaps}
+
+Assume~\eqref{eq:uniform} with $\lambda>\varepsilon$, and let $t$ be a record, so $A_\varepsilon(t)$ is the maximum so
+far. For $m>C/(\lambda-\varepsilon)$,
+\[
+  A_\varepsilon(t+m)-A_\varepsilon(t) = A(t+m)-A(t)-\varepsilon m \ \ge\ (\lambda-\varepsilon)m-C\ >\ 0,
+\]
+so a new record occurs at the latest at $m=\lfloor C/(\lambda-\varepsilon)\rfloor+1$. This bounds every completed gap and
+the open gap, independently of the orbit length.
+
+\subsection{One Jacobi rotation}\label{app:jacobi}
+
+For the pair $(p,q)$ of the symmetric matrix $G$, let $h=(g_{qq}-g_{pp})/2$. The rotation that sets $g_{pq}$ to zero has
+the tangent
+\[
+  t=\frac{g_{pq}}{h+\operatorname{sign}(h)\sqrt{h^2+g_{pq}^2}},
+\]
+which is the smaller root of $t^2+2(h/g_{pq})t-1=0$, so $\abs t\le1$. With $c=1/\sqrt{1+t^2}$ and $s=tc$:
+\[
+  g_{pp}\leftarrow g_{pp}-t\,g_{pq},\qquad g_{qq}\leftarrow g_{qq}+t\,g_{pq},\qquad g_{pq}\leftarrow0,
+\]
+and for the third index $r$, $g_{rp}\leftarrow c\,g_{rp}-s\,g_{rq}$ and $g_{rq}\leftarrow s\,g_{rp}+c\,g_{rq}$ (both
+with the old values). The off-diagonal sum of squares decreases by $2g_{pq}^2$ at each rotation, and the cyclic method
+converges quadratically~\cite{golub2013}. The code takes the square root directly and uses \code{hypot} only when
+$h^2+g_{pq}^2$ underflows.
+
+%======================================================================
+\begin{thebibliography}{99}
+%======================================================================
+
+\bibitem{benettin1980}
+G.~Benettin, L.~Galgani, A.~Giorgilli and J.-M.~Strelcyn,
+Lyapunov characteristic exponents for smooth dynamical systems and for Hamiltonian systems; a method for computing all
+of them, Parts~1 and~2, \emph{Meccanica} 15 (1980) 9--20 and 21--30.
+
+\bibitem{bochi2009}
+J.~Bochi and N.~Gourmelon, Some characterizations of domination, \emph{Math.\ Z.} 263 (2009) 221--231.
+
+\bibitem{dieci1995}
+L.~Dieci and E.~S.~Van Vleck, Computation of a few Lyapunov exponents for continuous and discrete dynamical systems,
+\emph{Appl.\ Numer.\ Math.} 17 (1995) 275--291.
+
+\bibitem{ginelli2007}
+F.~Ginelli, P.~Poggi, A.~Turchi, H.~Chat\'e, R.~Livi and A.~Politi, Characterizing dynamics with covariant Lyapunov
+vectors, \emph{Phys.\ Rev.\ Lett.} 99 (2007) 130601.
+
+\bibitem{golub2013}
+G.~H.~Golub and C.~F.~Van Loan, \emph{Matrix Computations}, 4th ed., Johns Hopkins University Press, 2013, Section~8.5
+(Jacobi methods).
+
+\bibitem{twins2022}
+S.~Gonchenko, E.~Karatetskaia, A.~Kazakov and V.~Kruglov, Conjoined Lorenz twins: a new pseudohyperbolic attractor in
+three-dimensional maps and flows, \emph{Chaos} 32 (2022).
+
+\bibitem{hammel1988}
+S.~M.~Hammel, J.~A.~Yorke and C.~Grebogi, Numerical orbits of chaotic processes represent true orbits,
+\emph{Bull.\ Amer.\ Math.\ Soc.} 19 (1988) 465--469.
+
+\bibitem{kopp2008}
+J.~Kopp, Efficient numerical diagonalization of hermitian $3\times3$ matrices, \emph{Int.\ J.\ Mod.\ Phys.\ C} 19 (2008)
+523.
+
+\bibitem{kuptsov2012}
+P.~V.~Kuptsov, Fast numerical test of hyperbolic chaos, \emph{Phys.\ Rev.\ E} 85 (2012) 015203.
+
+\bibitem{kuptsov2012clv}
+P.~V.~Kuptsov and U.~Parlitz, Theory and computation of covariant Lyapunov vectors, \emph{J.\ Nonlinear Sci.} 22 (2012)
+727--762.
+
+\bibitem{lai1993}
+Y.-C.~Lai, C.~Grebogi, J.~A.~Yorke and I.~Kan, How often are chaotic saddles nonhyperbolic?, \emph{Nonlinearity} 6
+(1993) 779.
+
+\bibitem{smith1961}
+O.~K.~Smith, Eigenvalues of a symmetric $3\times3$ matrix, \emph{Commun.\ ACM} 4 (1961) 168.
+
+\bibitem{steele2014}
+G.~L.~Steele, D.~Lea and C.~H.~Flood, Fast splittable pseudorandom number generators, in \emph{Proc.\ OOPSLA 2014},
+ACM, 2014, 453--472.
+
+\bibitem{stewart1995}
+G.~W.~Stewart, On graded QR decompositions of products of matrices, \emph{Electron.\ Trans.\ Numer.\ Anal.} 3 (1995)
+39--49.
+
+\bibitem{wolfe2007}
+C.~L.~Wolfe and R.~M.~Samelson, An efficient method for recovering Lyapunov vectors from singular vectors,
+\emph{Tellus A} 59 (2007) 355.
+
+\end{thebibliography}
+
+\end{document}

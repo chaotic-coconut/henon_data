@@ -63,6 +63,7 @@ namespace
 
   std::string small_config(const std::filesystem::path &directory, int attempts = 2, int confirm_steps = 0, int sv_gap_product_steps = 0)
   {
+    constexpr int n_steps = 100000;
     std::ostringstream text;
     text << R"([map]
 family = "quadratic"
@@ -76,7 +77,8 @@ delta = 0.01
 [analysis]
 n_transient = 10000
 n_relax = 10000
-n_steps = 100000
+n_steps = )"
+         << n_steps << R"(
 segment = 1000000
 angles = true
 histogram_bins = 10
@@ -88,8 +90,10 @@ window_length = 64
 le_zero = 1e-3
 beta_min = 1e-4
 confirm_steps = )"
-         << confirm_steps << R"(
-[output]
+         << confirm_steps << '\n';
+    if (confirm_steps <= n_steps)
+      text << "area_margin_decide = 0\n";
+    text << R"([output]
 directory = ")"
          << directory.generic_string() << R"("
 chunk_pixels = 3
@@ -131,12 +135,13 @@ chunk_pixels = 4
   }
 
   std::shared_ptr<arrow::Table> read_horizon_point(const std::filesystem::path &run_dir, std::int64_t steps,
-                                                   const std::filesystem::path &out_dir, const build_info &build, std::ostream &progress)
+                                                   const std::filesystem::path &out_dir, const build_info &build, std::ostream &progress,
+                                                   regime expected_label = regime::pseudohyperbolic)
   {
     write_point(run_dir, 0, 0, 0, steps, 64, 0, out_dir, build, progress);
     const auto points = read_table(out_dir / "points.parquet");
     REQUIRE(points->num_rows() == 1);
-    REQUIRE(column<arrow::UInt8Array>(points, "regime")->Value(0) == std::to_underlying(regime::pseudohyperbolic));
+    CHECK(column<arrow::UInt8Array>(points, "regime")->Value(0) == std::to_underlying(expected_label));
     CHECK(column<arrow::DoubleArray>(points, "min_beta2_prefix")->IsValid(0));
     CHECK(column<arrow::Int64Array>(points, "area_gap_prefix_0")->IsValid(0));
     CHECK(column<arrow::Int64Array>(points, "area_gap_final_0")->IsValid(0));
@@ -215,7 +220,13 @@ TEST_CASE("Generator writes deterministic resumable Parquet chunks", "[generator
                     ("henon-generator-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
   REQUIRE(std::filesystem::create_directory(root));
   const temporary_directory cleanup{root};
-  const auto cfg = parse_config(small_config(root / "first", 2, 200000));
+  const auto make_config = [](const std::filesystem::path &directory, int attempts = 2)
+  {
+    auto text = small_config(directory, attempts, 200000);
+    text.insert(text.find("[output]"), "beta2_fall_ratio = 0.9875\n");
+    return parse_config(text);
+  };
+  const auto cfg = make_config(root / "first");
   const build_info build{"test-hash", "test-compiler", "Release"};
   std::ostringstream progress;
   const auto summary = run(cfg, build, progress);
@@ -226,7 +237,7 @@ TEST_CASE("Generator writes deterministic resumable Parquet chunks", "[generator
   REQUIRE_FALSE(progress.str().empty());
   std::array<std::shared_ptr<arrow::Table>, 2> points;
   std::int64_t total_rows = 0;
-  bool saw_confirmation = false, saw_short_run = false, saw_rejected_confirmation = false;
+  bool saw_confirmation = false, saw_short_run = false, saw_rejected_confirmation = false, saw_failed_uniformity = false;
   for (std::size_t chunk = 0; chunk < 2; ++chunk)
   {
     const auto filename = chunk == 0 ? "part-00000.parquet" : "part-00001.parquet";
@@ -250,15 +261,15 @@ TEST_CASE("Generator writes deterministic resumable Parquet chunks", "[generator
       REQUIRE(unwrap(md->Get("build_type")) == build.build_type);
       REQUIRE(unwrap(md->Get("regime_names")) == "0:escaped,1:regular,2:chaotic,3:pseudohyperbolic,4:hyperbolic");
       REQUIRE(unwrap(md->Get("status_names")) == "0:success,1:escaped");
-      REQUIRE(
-          unwrap(md->Get("ph_checks")) ==
-          R"({"area_margins":[0, 0.125, 0.25],"area_margin_decide":0.25,"area_drift_min":3,"beta2_fall_ratio":0.8,"sv_gap_product_steps":0})");
+      REQUIRE(unwrap(md->Get("ph_checks")) == R"({"area_margins":[0, 0.125, 0.25],"area_margin_decide":0.25,"area_drift_min":3,)"
+                                              R"("beta2_fall_ratio":0.9875,"sv_gap_product_steps":0})");
     }
     const auto statuses = column<arrow::UInt8Array>(p, "status");
     const auto regimes = column<arrow::UInt8Array>(p, "regime");
     const auto steps = column<arrow::Int64Array>(p, "n_steps");
     const auto le1 = column<arrow::DoubleArray>(p, "le1");
     const auto le2 = column<arrow::DoubleArray>(p, "le2");
+    const auto le3 = column<arrow::DoubleArray>(p, "le3");
     const auto beta1 = column<arrow::DoubleArray>(p, "min_beta1");
     const auto beta2 = column<arrow::DoubleArray>(p, "min_beta2");
     const auto beta2_prefix = column<arrow::DoubleArray>(p, "min_beta2_prefix");
@@ -282,18 +293,28 @@ TEST_CASE("Generator writes deterministic resumable Parquet chunks", "[generator
       const bool success = statuses->Value(row) == static_cast<std::uint8_t>(status::success);
       const bool confirmed = n_steps == cfg.labels.confirm_steps;
       REQUIRE((n_steps == cfg.analysis.n_steps || confirmed));
-      const bool ph = regimes->Value(row) == std::to_underlying(regime::pseudohyperbolic);
-      saw_confirmation |= confirmed && ph;
+      const auto label = static_cast<regime>(regimes->Value(row));
+      analysis measured{};
+      measured.orbit_status = static_cast<status>(statuses->Value(row));
+      measured.lyapunov_exponents = {le1->Value(row), le2->Value(row), le3->Value(row)};
+      measured.min_beta1 = beta1->Value(row);
+      measured.min_beta2 = beta2->Value(row);
+      const bool passed_ph_rule = classify(measured, cfg.labels) == regime::pseudohyperbolic;
+      const bool checks_apply = confirmed && passed_ph_rule;
+      saw_confirmation |= confirmed && label == regime::pseudohyperbolic;
       saw_short_run |= success && !confirmed;
-      saw_rejected_confirmation |= confirmed && regimes->Value(row) == std::to_underlying(regime::chaotic);
+      saw_rejected_confirmation |= confirmed && !passed_ph_rule && label == regime::chaotic;
       CHECK(beta2_prefix->IsNull(row) == std::isnan(beta2->Value(row)));
-      CHECK(beta2_unresolved->IsValid(row) == (confirmed && ph));
-      CHECK(area_drift->IsValid(row) == (confirmed && ph));
-      if (confirmed && ph)
+      REQUIRE(beta2_unresolved->IsValid(row) == checks_apply);
+      REQUIRE(area_drift->IsValid(row) == checks_apply);
+      if (checks_apply)
       {
         REQUIRE(beta2_prefix->IsValid(row));
         CHECK(beta2_unresolved->Value(row) ==
               (std::sin(beta2->Value(row)) < cfg.labels.beta2_fall_ratio * std::sin(beta2_prefix->Value(row))));
+        const bool failed_uniformity = beta2_unresolved->Value(row) || area_drift->Value(row);
+        CHECK(label == (failed_uniformity ? regime::chaotic : regime::pseudohyperbolic));
+        saw_failed_uniformity |= failed_uniformity;
       }
       for (std::size_t m = 0; m < cfg.labels.area_margin_fractions.size(); ++m)
       {
@@ -322,6 +343,7 @@ TEST_CASE("Generator writes deterministic resumable Parquet chunks", "[generator
         REQUIRE(column<arrow::Int32Array>(w, "i")->Value(successes) == column<arrow::Int32Array>(p, "i")->Value(row));
         REQUIRE(column<arrow::Int32Array>(w, "j")->Value(successes) == column<arrow::Int32Array>(p, "j")->Value(row));
         REQUIRE(column<arrow::Int32Array>(w, "attempt")->Value(successes) == column<arrow::Int32Array>(p, "attempt")->Value(row));
+        CHECK(column<arrow::UInt8Array>(w, "regime")->Value(successes) == regimes->Value(row));
         ++successes;
       }
     }
@@ -331,13 +353,14 @@ TEST_CASE("Generator writes deterministic resumable Parquet chunks", "[generator
   REQUIRE(saw_confirmation);
   REQUIRE(saw_short_run);
   REQUIRE(saw_rejected_confirmation);
+  REQUIRE(saw_failed_uniformity);
   for (const auto &entry : std::filesystem::recursive_directory_iterator(root))
     REQUIRE(entry.path().extension() != ".tmp");
   const auto resumed = run(cfg, build, progress);
   REQUIRE(resumed.chunks_computed == 0);
   REQUIRE(resumed.chunks_skipped == 2);
-  REQUIRE_THROWS_AS(run(parse_config(small_config(root / "first", 1, 200000)), build, progress), std::runtime_error);
-  const auto cfg2 = parse_config(small_config(root / "second", 2, 200000));
+  REQUIRE_THROWS_AS(run(make_config(root / "first", 1), build, progress), std::runtime_error);
+  const auto cfg2 = make_config(root / "second");
   REQUIRE(run(cfg2, build, progress).chunks_computed == 2);
   for (std::size_t chunk = 0; chunk < 2; ++chunk)
   {
@@ -631,7 +654,7 @@ TEST_CASE("Point flags follow the label horizon", "[generator]")
   const auto direct_cfg = horizon_config(direct_dir, 1000000, 0);
   const auto input = make_task(direct_cfg, 0, 0, 0);
   const auto direct = label_orbit(input.m, input.s0, direct_cfg.analysis, direct_cfg.labels);
-  REQUIRE(direct.label == regime::pseudohyperbolic);
+  CHECK(direct.label == regime::chaotic);
   REQUIRE(direct.area_checks.size() == 1);
   REQUIRE(direct.area_checks.front().has_value());
   CHECK(direct.area_checks.front()->gap == area_gap{86, 86});
@@ -645,12 +668,13 @@ TEST_CASE("Point flags follow the label horizon", "[generator]")
   CHECK(no_zero.result.area_gaps.empty());
   CHECK(no_zero.beta2_unresolved == true);
   CHECK_FALSE(no_zero.area_drift.has_value());
+  CHECK(no_zero.label == regime::chaotic);
 
   const auto confirmed_dir = root / "confirmed";
   const auto confirmed_cfg = horizon_config(confirmed_dir, 100000, 1000000);
   REQUIRE(run(confirmed_cfg, build, progress).chunks_computed == 1);
   REQUIRE(run(direct_cfg, build, progress).chunks_computed == 1);
-  const auto direct_point = read_horizon_point(direct_dir, 1000000, root / "direct-point", build, progress);
+  const auto direct_point = read_horizon_point(direct_dir, 1000000, root / "direct-point", build, progress, regime::chaotic);
   const auto direct_beta2_unresolved = column<arrow::BooleanArray>(direct_point, "beta2_unresolved");
   const auto direct_area_drift = column<arrow::BooleanArray>(direct_point, "area_drift");
   REQUIRE(direct_beta2_unresolved->IsValid(0));
@@ -676,7 +700,7 @@ TEST_CASE("Point flags follow the label horizon", "[generator]")
   CHECK(column<arrow::Int64Array>(positive_partial, "area_gap_final_1")->IsValid(0));
 
   const auto stored_confirmation = read_table(confirmed_dir / "points/part-00000.parquet");
-  const auto replay = read_horizon_point(confirmed_dir, 1000000, root / "confirmed-point", build, progress);
+  const auto replay = read_horizon_point(confirmed_dir, 1000000, root / "confirmed-point", build, progress, regime::chaotic);
   for (const auto name : {"beta2_unresolved", "area_drift"})
   {
     CAPTURE(name);

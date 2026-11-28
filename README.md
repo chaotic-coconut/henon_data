@@ -25,16 +25,18 @@ Each gap must exceed `le_zero`.
 |---|---|
 | 0 escaped | abs(z) >= 10 or z is NaN |
 | 1 regular | LE1 < `le_zero` |
-| 3 pseudohyperbolic | LE1 + LE2 > 0, LE3 < 0, and beta2 > `beta_min` |
+| 3 pseudohyperbolic | LE1 + LE2 > 0, LE3 < 0, and beta2 > `beta_min`. Both flags must be false at the label horizon. |
 | 4 hyperbolic | LE2 < -`le_zero` and beta1 > `beta_min` |
 | 2 chaotic | None of the earlier rules |
 
+If the PH rule passes, a true or null flag gives regime 2.
 The hyperbolic label shows necessary conditions for index-1 hyperbolicity on the sample. It is not a proof.
 
 The generator confirms only pilot labels 3 and 4 when `confirm_steps` exceeds
 `n_steps`. The confirmation starts from the same initial state.
 
-Use regime 3 with both `area_drift` and `beta2_unresolved` false to select PH rows.
+Regime 3 means the PH rule and both uniformity checks passed.
+Rows with regime 2 and flags that are not both null passed the PH rule but failed a check.
 `area_drift` checks for record gap growth.
 `beta2_unresolved` checks for a decrease in the sine of the minimum beta2.
 An optional singular-value gap gives a separate check of domination.
@@ -63,7 +65,7 @@ A TOML config has five tables. The parser requires the keys marked **required**.
 | `labels` | `beta_min` | Required | Positive angle threshold in radians |
 | `labels` | `confirm_steps` | Required | Measured steps in confirmation, or zero to disable |
 | `labels` | `area_margins` | `[0.0, 0.125, 0.25]` | Fractions of the pilot area growth rate |
-| `labels` | `area_margin_decide` | `0.25` | Fraction that selects the gaps for `area_drift` |
+| `labels` | `area_margin_decide` | `0.25` | Fraction that selects the gaps for `area_drift`. Set to 0 when `confirm_steps <= n_steps`. |
 | `labels` | `area_drift_min` | `3` | Minimum gap growth in steps for `area_drift` |
 | `labels` | `beta2_fall_ratio` | `0.8` | Threshold ratio of angle sines for `beta2_unresolved` |
 | `output` | `directory` | Required | Directory for tables and the config copy |
