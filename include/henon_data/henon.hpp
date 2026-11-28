@@ -15,9 +15,9 @@ namespace henon_data
     cubic = 1
   };
 
-  // J = [[0, 1, 0], [0, 0, 1], [B, c, d]]. It is enough to store only 2 elements
-  // c = derivative of z with respect to y. d = derivative of z with respect to z
-  // det J = B
+  // J = [[0, 1, 0], [0, 0, 1], [B, c, d]]. Only c and d depend on the state, so jac stores only them.
+  // c = derivative of z' with respect to y. d = derivative of z' with respect to z.
+  // det J = B.
   struct jac
   {
     double c, d;
@@ -41,12 +41,12 @@ namespace henon_data
     {
       return {M2 + 2 * q * v[1] * v[2], A + 2 * p * v[2] + q * v[1] * v[1] + 3 * r * v[2] * v[2]};
     }
-    //   J^{-1} = [[-c/B, -d/B, 1/B], [1, 0, 0], [0, 1, 0]],  J^{-T} = [[-c/B, 1, 0], [-d/B, 0, 1], [1/B, 0, 0]].
-    // J maps a tangent vector at x to the tangent vector at f(x). J^{-1} maps it back.
-    // J^{-T} is the adjoint (dual) system: (J^{-T} w) . (J v) = w . v for all v and w.
-    // So if w is normal to a plane V of tangent vectors at x, J^{-T} w is normal to the image plane J V at f(x).
-    // J^T maps such a normal back. For a unit normal n, |B| ||J^{-T} n|| is the area factor from V to J V.
-    // The analysis uses J for e_u and J^{-T} for n_cu (V = E^cu) forward, and J^{-1} for e_ss and J^T for n_cs
+    // J^(-1) = [[-c/B, -d/B, 1/B], [1, 0, 0], [0, 1, 0]] and J^(-T) = [[-c/B, 1, 0], [-d/B, 0, 1], [1/B, 0, 0]].
+    // J maps a tangent vector at x to the tangent vector at f(x). J^(-1) maps it back.
+    // J^(-T) is the adjoint (dual) system: (J^(-T) w) . (J v) = w . v for all v and w.
+    // So if w is normal to a plane V of tangent vectors at x, J^(-T) w is normal to the image plane J V at f(x).
+    // J^T maps such a normal back. For a unit normal n, |B| ||J^(-T) n|| is the area factor from V to J V.
+    // The analysis uses J for e_u and J^(-T) for n_cu (V = E^cu) forward, and J^(-1) for e_ss and J^T for n_cs
     // (V = E^cs) backward.
     constexpr vec3 apply_J(const jac &j, const vec3 &v) const { return {v[1], v[2], B * v[0] + j.c * v[1] + j.d * v[2]}; }
     constexpr vec3 apply_Jinv(const jac &j, const vec3 &v) const { return {(v[2] - j.c * v[0] - j.d * v[1]) / B, v[0], v[1]}; }

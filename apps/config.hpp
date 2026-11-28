@@ -150,10 +150,12 @@ namespace henon_data
     else
       throw std::runtime_error("map.family must be quadratic or cubic");
     c.B = value<double>(map, "B", "map");
-    // Smaller abs(B) makes 1/B large and can cause the inverse-transpose product to overflow in one step.
-    // Useful maps of both families stay outside this range.
-    if (!std::isfinite(c.B) || std::abs(c.B) < 1e-6)
-      throw std::runtime_error("map.B must be finite with abs(B) >= 1e-6");
+    const double abs_B = std::abs(c.B);
+    // The lower bound limits the scale of the inverse-transpose product.
+    // The PH rules and area margins assume volume contraction. Since det J = B, this needs abs(B) < 1.
+    // The upper bound also limits the coefficients in the escape bounds.
+    if (!std::isfinite(c.B) || abs_B < 1e-6 || abs_B >= 1.)
+      throw std::runtime_error("map.B must be finite with 1e-6 <= abs(B) < 1");
     c.x = read_axis(grid, "x");
     c.y = read_axis(grid, "y");
     const auto valid_axis = [&](const axis &a)

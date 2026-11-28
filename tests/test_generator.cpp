@@ -396,6 +396,36 @@ TEST_CASE("Generator refuses foreign windows metadata during resume", "[generato
   REQUIRE_THROWS_MATCHES(run(cfg, {"a", "test-compiler", "Release"}, progress), std::runtime_error, Catch::Matchers::Message(message));
 }
 
+TEST_CASE("Generator refuses files with the wrong chunk identity on resume", "[generator]")
+{
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("henon-resume-identity-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  REQUIRE(std::filesystem::create_directory(root));
+  const temporary_directory cleanup{root};
+  const auto cfg = parse_config(small_config(root));
+  const build_info build{"a", "test-compiler", "Release"};
+  std::ostringstream progress;
+  REQUIRE(run(cfg, build, progress).chunks_computed == 2);
+  constexpr auto overwrite = std::filesystem::copy_options::overwrite_existing;
+
+  SECTION("chunk 0 replaces chunk 1")
+  {
+    for (const auto kind : {"points", "windows"})
+      REQUIRE(std::filesystem::copy_file(root / kind / "part-00000.parquet", root / kind / "part-00001.parquet", overwrite));
+    const auto points = root / "points/part-00001.parquet";
+    const auto message = points.string() + " has mismatched chunk_index metadata: expected 1, got 0";
+    REQUIRE_THROWS_MATCHES(run(cfg, build, progress), std::runtime_error, Catch::Matchers::Message(message));
+  }
+
+  SECTION("points replace windows in the same chunk")
+  {
+    const auto windows = root / "windows/part-00000.parquet";
+    REQUIRE(std::filesystem::copy_file(root / "points/part-00000.parquet", windows, overwrite));
+    const auto message = windows.string() + " has mismatched table_kind metadata: expected windows, got points";
+    REQUIRE_THROWS_MATCHES(run(cfg, build, progress), std::runtime_error, Catch::Matchers::Message(message));
+  }
+}
+
 TEST_CASE("Generator validates later chunks before recomputing an incomplete chunk", "[generator]")
 {
   const auto root = std::filesystem::temp_directory_path() /

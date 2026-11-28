@@ -7,9 +7,9 @@
 
 namespace henon_data
 {
-  // SplitMix64 from Steele, Lea and Flood, OOPSLA 2014
-  // Each call adds a fixed constant to state and returns a hash of the new state
-  // Thus repeated calls on one state variable give a pseudo-random sequence that depends only on its start value
+  // SplitMix64 from Steele, Lea and Flood, OOPSLA 2014.
+  // Each call adds a fixed constant to state and returns a hash of the new state.
+  // Thus repeated calls on one state variable give a pseudo-random sequence that depends only on its start value.
   constexpr std::uint64_t splitmix64(std::uint64_t &state) noexcept
   {
     auto z = (state += 0x9e3779b97f4a7c15ULL);
@@ -18,11 +18,11 @@ namespace henon_data
     return z ^ (z >> 31);
   }
 
-  // The top 53 bits give a value in [0, 1)
+  // The top 53 bits give a value in [0, 1).
   constexpr double to_unit(std::uint64_t u) noexcept { return (u >> 11) * 0x1.0p-53; }
 
-  // Hash (family, i, j, attempt). The seed depends on indices
-  // Grids of the same shape use the same start offsets for a given family and delta
+  // Hash (family, i, j, attempt). The seed depends on indices.
+  // Grids of the same shape use the same start offsets for a given family and delta.
   // mix takes a copy, so here splitmix64 is a pure hash of x.
   constexpr std::uint64_t seed_for(std::uint64_t family_index, std::uint64_t i, std::uint64_t j, std::uint64_t attempt) noexcept
   {

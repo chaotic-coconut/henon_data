@@ -47,7 +47,7 @@ A TOML config has five tables. The parser requires the keys marked **required**.
 | Table | Key | Default | Meaning and units |
 |---|---|---|---|
 | `map` | `family` | Required | `"quadratic"` or `"cubic"` |
-| `map` | `B` | Required | Finite parameter with abs(B) >= 1e-6 |
+| `map` | `B` | Required | Finite parameter with `1e-6 <= abs(B) < 1` for a dissipative map |
 | `grid` | `x`, `y` | Required | Axes with `name`, `min`, `max`, and `n` |
 | `grid` | `attempts` | Required | Starts per pixel |
 | `grid` | `delta` | Required | Half-width of the start box, in state units |

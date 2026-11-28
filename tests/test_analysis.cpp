@@ -712,6 +712,30 @@ TEST_CASE("An index-2 signature classifies as pseudohyperbolic", "[analysis]")
   REQUIRE(classify(a, {}) == regime::pseudohyperbolic);
 }
 
+TEST_CASE("A quadratic fixed point with unresolved beta2 classifies as hyperbolic", "[analysis]")
+{
+  const auto m = quadratic(0.2578125, 0.5625, 0.84375);
+  constexpr vec3 s{0.75, 0.75, 0.75};
+  REQUIRE(m.step(s) == s);
+  const auto opt = options();
+  label_options label_settings;
+  label_settings.confirm_steps = 0;
+  const auto result = analyze(m, s, opt);
+  require_success(result);
+  CAPTURE(result.lyapunov_exponents, *result.min_beta1, *result.min_beta2);
+  CHECK(classify(result, label_settings) == regime::hyperbolic);
+  REQUIRE(label_orbit(m, s, opt, label_settings).label == regime::hyperbolic);
+}
+
+TEST_CASE("The PH rule takes priority over the index-1 hyperbolic rule", "[analysis]")
+{
+  analysis result{};
+  result.orbit_status = status::success;
+  result.lyapunov_exponents = {0.69, -0.29, -0.69};
+  result.min_beta1 = result.min_beta2 = 0.1;
+  REQUIRE(classify(result, {}) == regime::pseudohyperbolic);
+}
+
 TEST_CASE("Analysis starting near a saddle is not mistaken for a fixed point", "[analysis]")
 {
   const auto a = analyze(reference_maps[1], {1e-13, 1e-13, 1e-13}, analysis_options{});

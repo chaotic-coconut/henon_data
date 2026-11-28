@@ -69,13 +69,31 @@ namespace henon_data
     std::optional<bool> beta2_unresolved{}, area_drift{};
   };
 
+  namespace label_detail
+  {
+    // An angle between two Oseledets subspaces exists only when their exponents differ by more than le_zero.
+    // beta1 compares E^u and E^cs and needs LE1 - LE2 > le_zero. beta2 compares E^ss and E^cu and needs LE2 - LE3 > le_zero.
+    // The form !(gap <= le_zero) keeps an angle when the gap is NaN.
+    inline bool beta1_resolved(const analysis &result, double le_zero)
+    {
+      const auto &le = result.lyapunov_exponents;
+      return !(le[0] - le[1] <= le_zero);
+    }
+
+    inline bool beta2_resolved(const analysis &result, double le_zero)
+    {
+      const auto &le = result.lyapunov_exponents;
+      return !(le[1] - le[2] <= le_zero);
+    }
+  } // namespace label_detail
+
   // Rules in priority order:
   //   escaped      the orbit escaped
   //   regular      LE1 < le_zero
   //   PH           LE1 + LE2 > 0 and beta2 > beta_min
   //   hyperbolic   LE2 < -le_zero and beta1 > beta_min, the index-1 signature
   //   chaotic      none of the above
-  // A missing angle fails its test. The index-2 signature (LE2 > le_zero, beta2 > beta_min) passes the PH test,
+  // A missing or unresolved angle fails its test. The index-2 signature (LE2 > le_zero, beta2 > beta_min) passes the PH test,
   // so it has no rule of its own. The hyperbolic rule gives necessary conditions for one unstable direction, not a proof.
   inline regime classify(const analysis &result, const label_options &label_settings)
   {
@@ -84,26 +102,24 @@ namespace henon_data
     const auto &le = result.lyapunov_exponents;
     if (le[0] < label_settings.le_zero)
       return regime::regular;
-    if (le[0] + le[1] > 0. && result.min_beta2 && *result.min_beta2 > label_settings.beta_min)
+    if (le[0] + le[1] > 0. && result.min_beta2 && label_detail::beta2_resolved(result, label_settings.le_zero) &&
+        *result.min_beta2 > label_settings.beta_min)
       return regime::pseudohyperbolic;
-    if (le[1] < -label_settings.le_zero && result.min_beta1 && *result.min_beta1 > label_settings.beta_min)
+    if (le[1] < -label_settings.le_zero && result.min_beta1 && label_detail::beta1_resolved(result, label_settings.le_zero) &&
+        *result.min_beta1 > label_settings.beta_min)
       return regime::hyperbolic;
     return regime::chaotic;
   }
 
-  // The angle between two Oseledets subspaces is defined only when their exponents differ.
-  // beta1 is the angle between E^u and E^cs. It needs LE1 - LE2 > le_zero.
-  // beta2 is the angle between E^ss and E^cu. It needs LE2 - LE3 > le_zero.
-  // Clear an unresolved angle with its histogram. For beta2, also clear the prefix minimum.
+  // Clear each unresolved angle and its histogram. For beta2, also clear the prefix minimum.
   inline void clear_unresolved_angles(analysis &result, const label_options &label_settings)
   {
-    const auto &le = result.lyapunov_exponents;
-    if (le[0] - le[1] <= label_settings.le_zero)
+    if (!label_detail::beta1_resolved(result, label_settings.le_zero))
     {
       result.min_beta1.reset();
       result.beta1_histogram.reset();
     }
-    if (le[1] - le[2] <= label_settings.le_zero)
+    if (!label_detail::beta2_resolved(result, label_settings.le_zero))
     {
       result.min_beta2.reset();
       result.min_beta2_prefix.reset();

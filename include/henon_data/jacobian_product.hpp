@@ -83,8 +83,8 @@ namespace henon_data::analysis_detail
     {
       const auto logs = log_singular_values();
       const double delta = logs[1] - logs[2];
-      // For small log singular values, the gap has absolute rounding error near 1e-15
-      // For s2 = s3, the log calculation can round below zero
+      // For small log singular values, the gap has absolute rounding error near 1e-15.
+      // For s2 = s3, the log calculation can round below zero.
       return delta < 0. ? 0. : delta;
     }
 
@@ -98,9 +98,8 @@ namespace henon_data::analysis_detail
       if (largest < 0x1p-16 || largest > 0x1p16)
       {
         const int power = std::ilogb(largest);
-        // P and Q are never zero because det P = B^L. The 64-bit negation only avoids undefined behavior for ilogb(0).
-        // For an input of 0, ilogb returns INT_MIN here. In C++, −INT_MIN overflows an int.
-        // But this case cannot happen. The matrix is zero only if all its entries are zero, and det P = B^L with |B| >= 1e-6.
+        // P and Q are never zero, because det P = B^L and B is not zero.
+        // ilogb(0) would return INT_MIN, and -INT_MIN overflows an int. The 64-bit negation avoids this undefined behavior.
         const int inverse_power = static_cast<int>(-static_cast<std::int64_t>(power));
         for (auto &row : product.value)
           for (double &x : row)

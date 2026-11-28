@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -17,6 +18,8 @@
 #include <ranges>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -102,6 +105,22 @@ namespace henon_data
 
   namespace generator_detail
   {
+    inline std::string chunk_filename(std::int64_t chunk) { return std::format("part-{:05}.parquet", chunk); }
+
+    inline std::int64_t chunk_index(const std::filesystem::path &path)
+    {
+      constexpr std::string_view prefix = "part-";
+      const auto name = path.filename().string();
+      if (name.starts_with(prefix))
+      {
+        std::int64_t chunk = 0;
+        const auto parsed = std::from_chars(name.data() + prefix.size(), name.data() + name.size(), chunk);
+        if (parsed.ec == std::errc{} && chunk >= 0 && name == chunk_filename(chunk))
+          return chunk;
+      }
+      throw std::runtime_error(path.string() + " does not have a valid chunk filename");
+    }
+
     // Returns true if the output already holds this config. Throws if it holds a different config.
     inline bool output_has_config(const std::filesystem::path &config_path, const std::string &config_text)
     {
@@ -133,6 +152,15 @@ namespace henon_data
           if (!actual.ok() || *actual != expected)
             throw std::runtime_error(path.string() + " was written by a different config or build; use a new output directory");
         }
+        const auto check_identity = [&](const char *key, const std::string &expected)
+        {
+          const auto actual = stored->Get(key);
+          if (!actual.ok() || *actual != expected)
+            throw std::runtime_error(std::format("{} has mismatched {} metadata: expected {}, got {}", path.string(), key, expected,
+                                                 actual.ok() ? *actual : "<missing>"));
+        };
+        check_identity("chunk_index", std::to_string(chunk_index(path)));
+        check_identity("table_kind", path.parent_path().filename().string());
       };
       std::vector<std::filesystem::path> existing_files;
       for (const auto &folder : {directory / "points", directory / "windows"})
@@ -151,7 +179,7 @@ namespace henon_data
       std::vector<bool> done(static_cast<std::size_t>(chunks));
       for (const auto chunk : std::views::iota(std::int64_t{0}, chunks))
       {
-        const auto filename = std::format("part-{:05}.parquet", chunk);
+        const auto filename = chunk_filename(chunk);
         done[static_cast<std::size_t>(chunk)] =
             std::filesystem::exists(directory / "points" / filename) &&
             (cfg.analysis.window_length == 0 || std::filesystem::exists(directory / "windows" / filename));
@@ -159,7 +187,7 @@ namespace henon_data
       return done;
     }
 
-    inline void compute_chunk(const config &cfg, std::int64_t first_pixel, std::int64_t pixel_count,
+    inline void compute_chunk(const config &cfg, std::int64_t chunk, std::int64_t first_pixel, std::int64_t pixel_count,
                               const std::filesystem::path &points_path, const std::filesystem::path &windows_path,
                               const std::shared_ptr<arrow::KeyValueMetadata> &metadata, run_summary &summary)
     {
@@ -194,9 +222,16 @@ namespace henon_data
       for (const auto &error : errors)
         if (error)
           std::rethrow_exception(error);
+      const auto file_metadata = [&metadata, chunk](const char *kind)
+      {
+        auto copy = metadata->Copy();
+        copy->Append("chunk_index", std::to_string(chunk));
+        copy->Append("table_kind", kind);
+        return copy;
+      };
       if (cfg.analysis.window_length > 0)
-        output_detail::write_file(windows_path, *output_detail::windows_batch(cfg, rows, metadata), true);
-      output_detail::write_file(points_path, *output_detail::points_batch(cfg, rows, metadata), false);
+        output_detail::write_file(windows_path, *output_detail::windows_batch(cfg, rows, file_metadata("windows")), true);
+      output_detail::write_file(points_path, *output_detail::points_batch(cfg, rows, file_metadata("points")), false);
       for (const auto &row : rows)
         ++summary.regime_counts[std::to_underlying(row.labelled.label)];
       ++summary.chunks_computed;
@@ -244,7 +279,7 @@ namespace henon_data
     double computed_seconds = 0.;
     for (const auto [chunk, pixel_chunk] : pixel_chunks | std::views::enumerate)
     {
-      const auto filename = std::format("part-{:05}.parquet", chunk);
+      const auto filename = generator_detail::chunk_filename(chunk);
       const auto points_path = directory / "points" / filename;
       const auto windows_path = directory / "windows" / filename;
       const bool skipped = done[static_cast<std::size_t>(chunk)];
@@ -253,8 +288,8 @@ namespace henon_data
       else
       {
         const auto chunk_begin = std::chrono::steady_clock::now();
-        generator_detail::compute_chunk(cfg, pixel_chunk.front(), static_cast<std::int64_t>(std::ranges::size(pixel_chunk)), points_path,
-                                        windows_path, metadata, summary);
+        generator_detail::compute_chunk(cfg, chunk, pixel_chunk.front(), static_cast<std::int64_t>(std::ranges::size(pixel_chunk)),
+                                        points_path, windows_path, metadata, summary);
         computed_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - chunk_begin).count();
       }
       generator_detail::print_progress(progress, summary, chunk, skipped, begin, computed_seconds);

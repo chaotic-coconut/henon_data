@@ -87,8 +87,8 @@ TEST_CASE("Configuration parses every required field and preserves the input", "
 
 TEST_CASE("Configuration accepts an integer for a floating-point key", "[config]")
 {
-  const auto c = parse_config(changed("B = 0.7", "B = 1"));
-  REQUIRE(c.B == 1.0);
+  const auto c = parse_config(changed("delta = 0.01", "delta = 1"));
+  REQUIRE(c.delta == 1.0);
 }
 
 TEST_CASE("Configuration rejects invalid keys types and values", "[config]")
@@ -113,6 +113,8 @@ TEST_CASE("Configuration rejects invalid keys types and values", "[config]")
       {"delta = 0.01", "delta = 0", "grid.delta"},
       {"B = 0.7", "B = 0", "map.B"},
       {"B = 0.7", "B = 1e-7", "map.B"},
+      {"B = 0.7", "B = 1", "map.B must be finite with 1e-6 <= abs(B) < 1"},
+      {"B = 0.7", "B = -1.5", "map.B must be finite with 1e-6 <= abs(B) < 1"},
       {"chunk_pixels = 100", "chunk_pixels = 0", "output.chunk_pixels"},
       {"n_relax = 15000", "n_relax = 9999", "n_relax must be >= 10000"},
       {"confirm_steps = 3000000", "confirm_steps = 50000", "labels.confirm_steps"},
@@ -130,8 +132,8 @@ TEST_CASE("Configuration rejects invalid keys types and values", "[config]")
   for (const auto &c : cases)
   {
     CAPTURE(c.from, c.to);
-    REQUIRE_THROWS_MATCHES(parse_config(changed(c.from, c.to)), std::runtime_error,
-                           Catch::Matchers::MessageMatches(Catch::Matchers::ContainsSubstring(std::string(c.message))));
+    CHECK_THROWS_MATCHES(parse_config(changed(c.from, c.to)), std::runtime_error,
+                         Catch::Matchers::MessageMatches(Catch::Matchers::ContainsSubstring(std::string(c.message))));
   }
   for (const auto table : {"output.extra", "extra"})
   {

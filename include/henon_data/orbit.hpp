@@ -14,10 +14,12 @@ namespace henon_data
     escaped = 1
   };
 
-  // An orbit that reaches abs(z) >= 10 does not come back below 10. Thus an escape at this limit is a true escape
+  // With abs(M1), abs(M2), abs(B) <= 1 (quadratic) or abs(A) + abs(C) + abs(B) <= 4 (cubic), an orbit that
+  // reaches abs(z) >= 10 does not come back below 10. All example configs meet these bounds.
+  // For other parameters, 10 is only a practical cutoff, and a bounded orbit can be marked escaped.
   inline constexpr double escape_limit = 10.;
 
-  // NaN counts as an escape
+  // NaN counts as an escape.
   constexpr bool escaped(const vec3 &state) { return !(std::abs(state[2]) < escape_limit); }
 
   constexpr status transient(const henon_map &m, vec3 &state, std::int64_t n)
@@ -30,10 +32,10 @@ namespace henon_data
     }
     return status::success;
   }
-  // The tests use this standalone recorder
-  // out[i] is z after i + 1 steps
-  // On success, state is the state of the last recorded value
-  // After status::escaped, state is the first state beyond escape_limit and out is only partly written
+  // The tests use this standalone recorder.
+  // out[i] is z after i + 1 steps.
+  // On success, state is the state of the last recorded value.
+  // After status::escaped, state is the first state beyond escape_limit, and out is only partly written. Discard both.
   constexpr status record(const henon_map &m, vec3 &state, std::span<float> out)
   {
     for (std::size_t i = 0; i < out.size(); ++i)
