@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Write the survey configs: 301 x 301 grids for B = 0.1 ... 0.9, quadratic and cubic families.
-# Run from the repo root. Set CONFIRM=1000000 for a quick pass. The default 1e7 matches the flag calibration.
+# Run from the repo root. The flags are calibrated for a 1e7 confirmation, so the horizon is fixed.
 set -euo pipefail
 
-confirm=${CONFIRM:-10000000}
+confirm=10000000
 outdir=configs/survey
 mkdir -p "$outdir"
 

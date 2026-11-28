@@ -31,7 +31,7 @@
 \title{Numerical algorithms in \code{henon\_data}\\[4pt]
 \large What the code computes, why, and with which trade-offs}
 \author{}
-\date{Code state: commit \code{5872737} and task 08, 21 November 2026}
+\date{Code state: commit \code{6abe8d7}, 28 November 2026}
 
 \begin{document}
 \maketitle
@@ -69,7 +69,7 @@ $\beta_1$, $\beta_2$ & Forward and backward single vectors, segments with overla
 Area growth in $\Ecu$ & Cofactor identity, record gaps with margins & \ref{sec:area} \\
 Convergence flags & Prefix minima, record-gap drift & \ref{sec:flags} \\
 Singular-value gap & Structured products $P$ and $P^{-T}$, power-of-two scaling, Jacobi rotations & \ref{sec:svgap} \\
-Labels & Thresholds on exponents and angles, confirmation run & \ref{sec:labels} \\
+Labels & Thresholds on exponents and angles, confirmation run, two uniformity checks & \ref{sec:labels} \\
 \bottomrule
 \end{tabularx}
 \caption{The algorithms and where this note describes them.}
@@ -110,6 +110,9 @@ The Jacobian at a point is a companion matrix:
   \det J = B .
   \label{eq:jac}
 \end{equation}
+The config accepts $10^{-6}\le\abs B<1$. Since $\det J=B$, the upper bound gives volume contraction.
+The PH rules and area margins assume this contraction. The lower bound limits the scale of $J^{-T}$.
+
 The code stores only the pair $(c,d)$ (type \code{jac}). The four products that the algorithms need have closed forms
 (Appendix~\ref{app:jac}):
 \begin{align}
@@ -163,6 +166,11 @@ $\kappa = B+M_2-1$. If there is no real root, the centre is the vertex $\kappa/2
 SplitMix64~\cite{steele2014}: the seed is a hash of (family, $i$, $j$, attempt), and the top 53 bits of three
 consecutive outputs give uniform numbers in $[0,1)$.
 
+The config requires $0<\delta\le1$. The quadratic bounds give $-3<\kappa<1$.
+The larger root $z_+$ is at least $\kappa/2$ and at most $(1+\sqrt{5})/2\approx1.618$.
+The vertex $\kappa/2$ has magnitude at most $1.5$, and the cubic centre is zero.
+Thus every start coordinate has magnitude below $2.62$.
+
 \paragraph{Why.} The seed of an orbit depends only on its indices. No generator state is shared between threads, and
 an orbit can be recomputed alone (\code{henon\_point}) with the same start.
 
@@ -186,8 +194,11 @@ $\abs{M_1},\abs{M_2},\abs B\le1$, and for the cubic family with $\abs A+\abs C+\
 later step without bound.
 \end{proposition}
 
-So the threshold 10 never discards an orbit that would return. All example configs satisfy the parameter bounds. The
-test \code{!(abs(z) < 10)} is true for NaN, so an overflow also counts as an escape.
+The config enforces these bounds across the grid. For quadratic maps it checks $\abs{M_1},\abs{M_2}\le1$ at the
+axis ends. For cubic maps it checks $\max\abs A+\max\abs C+\abs B\le4$, using the axis ends for the maxima.
+It also requires $\abs B<1$ and $\delta\le1$. For every accepted config, the start coordinates and the two values
+before the first crossing have magnitude below 10. The threshold therefore detects escape.
+The test \code{!(abs(z) < 10)} is true for NaN, so an overflow also counts as an escape.
 
 \paragraph{Accuracy of a chaotic orbit.} Each step adds a rounding error of order $\eps$, and errors grow like
 $e^{\Lambda_1k}$. With $\Lambda_1\approx0.1$, the computed orbit leaves the exact orbit from the same start after a few
@@ -229,8 +240,9 @@ for $e_u$ and like $e^{-(\Lambda_2-\Lambda_3)k}$ for $n_{cu}$.
 \begin{itemize}
 \item \textbf{Statistical error.} A finite-time exponent fluctuates around the limit, typically like $n^{-1/2}$, with
   slow decay near tangencies. This error dominates everything else. The code comments record that at $10^4$ steps the
-  error of $\Lambda_2$ is about $10^{-3}$, the size of the threshold \code{le\_zero}. The generator therefore labels from
-  at least $10^5$ steps and confirms candidates with $10^7$ steps.
+  error of $\Lambda_2$ is about $10^{-3}$, the size of the threshold \code{le\_zero}.
+  The example configs use $10^5$ steps as the standard pilot length. The library defaults to $10^7$ confirmation steps.
+  The generator reads both lengths from the config.
 \item \textbf{Error of $\Lambda_2$.} It is the sum of the errors of $\Lambda_1$ and $\Lambda_3$. The sum rule itself adds
   no error beyond rounding.
 \item \textbf{Rounding.} Each sum has $n$ terms of order $0.1$ to $1$. The accumulated rounding error is at most of order
@@ -374,7 +386,8 @@ $\lfloor C/(\lambda-\varepsilon)\rfloor+1$, for every orbit length $N$.
 
 So under uniform expansion the gaps stay bounded as $N$ grows. A long stay near an area-contracting orbit produces a
 long gap, and longer orbits find closer and longer stays. The generator therefore compares $G_\varepsilon$ at the prefix
-$P=\lfloor n/10\rfloor$ and at $n$, and flags \code{area\_drift} when $G_\varepsilon(n)-G_\varepsilon(P)\ge3$.
+$P=\lfloor n/10\rfloor$ and at $n$. It flags \code{area\_drift} when the difference is at least \code{area\_drift\_min}.
+The default threshold is three steps.
 
 \subsection{Algorithm}
 
@@ -404,7 +417,8 @@ $P=\lfloor n/10\rfloor$ and at $n$, and flags \code{area\_drift} when $G_\vareps
 
 \paragraph{Margins.} The margins are fractions of the pilot rate: $\varepsilon_m = f_m\bar a$ with
 $\bar a=\Lambda_1+\Lambda_2$ from the pilot run and $f_m\in\{0,\tfrac18,\tfrac14\}$ by default. A relative margin makes
-the test comparable across maps with different rates. The flag uses $f=\tfrac14$.
+the test comparable across maps with different rates.
+The flag uses \code{area\_margin\_decide}, which defaults to $f=\tfrac14$.
 
 \subsection{Why this test, and the alternatives}
 
@@ -441,22 +455,33 @@ The grid study compared several statistics on the confirmed PH pixels between $1
 \section{Convergence flags}\label{sec:flags}
 %======================================================================
 
-The label horizon $H$ is \code{confirm\_steps} when confirmation is on and \code{n\_steps} otherwise. Only a
-pseudohyperbolic label decided at $H$ gets the two flags. All other rows have null flags.
+The label horizon $H$ is \code{confirm\_steps} when it exceeds \code{n\_steps}, and \code{n\_steps} otherwise.
+A run that decides the label at $H$ and passes the PH rule attempts both uniformity checks.
+The label stays PH only if both flags are false. A true or null flag gives chaotic.
+A null flag means the check could not run. The output keeps the flags.
 \begin{itemize}
-\item \code{beta2\_unresolved}: true when $\sin\min\beta_2 < r\,\sin\min_{\text{prefix}}\beta_2$ with $r=0.8$. The minimum
-  is still falling, so the angle label is not settled.
-\item \code{area\_drift}: the test of Section~\ref{sec:area} at $f=\tfrac14$.
+\item \code{beta2\_unresolved}: true when $\sin\min\beta_2 < r\,\sin\min_{\text{prefix}}\beta_2$.
+  The default ratio is 0.8. The flag marks a falling angle minimum.
+\item \code{area\_drift}: the test of Section~\ref{sec:area} at the fraction \code{area\_margin\_decide}.
+  The default is $f=\tfrac14$. Without confirmation only the zero margin exists, so the config requires this fraction
+  to be zero.
 \end{itemize}
-A reader takes ``PH'' to mean: regime pseudohyperbolic and both flags false.
+Regime 3 means that the PH rule and both checks passed.
+Rows with regime 2 and flags that are not both null passed the PH rule but failed a check.
+
+The flag thresholds are calibrated for $H=10^7$ with a prefix of $10^6$.
+At $H=10^6$, the minimum $\beta_2$ of real PH orbits can still fall by more than $20\%$.
+Both \code{quad\_test} and \code{twins\_test} confirm at $H=10^6$ and illustrate this effect.
+The checks lowered the PH count from 224 to 202 on \code{quad\_test}.
+On \code{twins\_test}, the count fell from 102 to 54.
 
 \paragraph{Why.} Both flags are cheap diagnostics of convergence in orbit length. In the grid study, the three-way rule
 (fail, pass, unresolved) marked 8 of the 30 PH-labelled twins pixels as unresolved, and 5 of the 6 drifting twins pixels
 were among them.
 
 \paragraph{Limitation.} A comparison of two points ($n/10$ and $n$) is a crude convergence test. Ratios of minima alone
-are poor classifiers: neighbouring pixels disagreed in 25--42\% of the pairs. They are useful only to mark labels as
-unsettled.
+are poor classifiers: neighbouring pixels disagreed in 25--42\% of the pairs.
+The flags decide the label, so this uncertainty affects the label near the thresholds.
 
 %======================================================================
 \section{Singular-value gap of Jacobian products}\label{sec:svgap}
@@ -517,13 +542,18 @@ $\norm M^2$ is the largest eigenvalue of the Gram matrix $G=MM^T$. Forming $G$ s
 does not hurt the largest eigenvalue: a backward-stable eigensolver returns the eigenvalues of $G+E$ with
 $\norm E\le c\,\eps\norm G$, so by Weyl's inequality the error of $\lambda_{\max}=\norm G$ is at most $c\,\eps\lambda_{\max}$.
 
-\paragraph{Cyclic Jacobi rotations (current code).} Each rotation in the plane $(p,q)$ sets $g_{pq}$ to zero
-(Appendix~\ref{app:jacobi},~\cite{golub2013}). A sweep rotates the pairs $(0,1)$, $(0,2)$ and $(1,2)$. The loop stops
-when the off-diagonal sum of squares is below $\eps^2$ times the diagonal sum of squares, or after 8 sweeps. The
-rotation needs $\sqrt{h^2+g_{pq}^2}$ (Appendix~\ref{app:jacobi}). Because the products are rescaled, the Gram entries
-stay below about 12, so the sum of squares cannot overflow. The code uses a plain square root and calls
-\code{std::hypot} only when the sum underflows. Without that fallback, a pair with exactly equal diagonal entries and
-an off-diagonal entry below about $10^{-154}$ would give an infinite tangent and NaN.
+\paragraph{Cyclic Jacobi rotations (current code).} Each block needs the largest eigenvalues of $PP^T$ and $QQ^T$.
+Each rotation in the plane $(p,q)$ sets $g_{pq}$ to zero (Appendix~\ref{app:jacobi},~\cite{golub2013}).
+A sweep rotates the pairs $(0,1)$, $(0,2)$ and $(1,2)$. In practice, Jacobi usually converges in two to four sweeps.
+The loop stops when the off-diagonal sum of squares is below $\eps^2$ times the diagonal sum of squares.
+It stops after at most eight sweeps.
+
+Rescaling keeps the largest product entry in $[2^{-16},2^{16}]$. The initial Gram entries therefore have magnitude
+at most $3\cdot2^{32}$. Rotations preserve the Frobenius norm, which is at most $9\cdot2^{32}$ in exact arithmetic.
+The rotation uses $\sqrt{h^2+g_{pq}^2}$ (Appendix~\ref{app:jacobi}).
+The squared sum stays below $3\cdot10^{21}$, far below double precision overflow.
+Small entries can still make the squared sum subnormal or zero. The code uses \code{std::hypot} in those cases.
+When $h=0$ and $g_{pq}\ne0$, a squared sum that rounds to zero would give an infinite tangent without the fallback.
 
 \paragraph{Why the closed form was replaced.} The earlier code used the trigonometric solution of the characteristic
 cubic~\cite{smith1961}. After centring and scaling, $H=(G-mI)/p$ has $\operatorname{tr}H=0$ and
@@ -626,26 +656,31 @@ Regime & Rule, in priority order \\
 \midrule
 escaped & $\abs z\ge10$ or NaN \\
 regular & $\Lambda_1<\code{le\_zero}$ \\
-hyperbolic & $\Lambda_2<-\code{le\_zero}$ and $\min\beta_1>\beta_{\min}$, or $\Lambda_2>\code{le\_zero}$ and
-  $\min\beta_2>\beta_{\min}$ \\
-pseudohyperbolic & $\Lambda_1+\Lambda_2>0$ and $\min\beta_2>\beta_{\min}$ \\
-chaotic & none of the above \\
+pseudohyperbolic & $\Lambda_1+\Lambda_2>0$, $\Lambda_3<0$, $\min\beta_2>\beta_{\min}$, and both flags false at $H$ \\
+hyperbolic & $\Lambda_2<-\code{le\_zero}$ and $\min\beta_1>\beta_{\min}$ \\
+chaotic & none of the above, including pixels that pass the PH rule with a failed or missing check \\
 \bottomrule
 \end{tabularx}
 \caption{The labels. Defaults: $\code{le\_zero}=10^{-3}$, $\beta_{\min}=10^{-4}$.}
 \end{table}
 
-An angle enters a rule only if its exponent gap exceeds \code{le\_zero}. A pseudohyperbolic or hyperbolic label from the
-pilot run ($10^5$ steps) is confirmed by a run of \code{confirm\_steps} ($10^7$) from the same start. The other labels
-are not confirmed: a failed angle test cannot pass on a longer run, but labels that come from the exponents alone
-(regular, and chaotic because $\Lambda_1+\Lambda_2\le0$) can change.
+An angle enters a rule only if its exponent gap exceeds \code{le\_zero}. A NaN gap counts as unresolved.
+After the regular rule, $\Lambda_2>\code{le\_zero}$ and a passing $\beta_2$ satisfy the PH rule for accepted configs.
+The index-2 signature needs no separate rule.
+For $\abs B<1$, $\Lambda_1+\Lambda_2>0$ gives $\Lambda_3<0$ by the sum rule~\eqref{eq:le2}.
+The $\Lambda_3$ test guards direct library calls with other $B$.
+The hyperbolic label shows necessary conditions for one unstable direction. A proof needs more evidence.
+
+When confirmation is on, a pilot that passes the PH or hyperbolic rule gets a confirmation from the same start.
+For a fixed splitting, the longer run can only lower an angle minimum. The exponent estimates can change.
+At $H$, a passed PH rule with a true or null flag gives chaotic, even if the hyperbolic rule also holds.
 
 \paragraph{Why these thresholds.} $\code{le\_zero}=10^{-3}$ is above the finite-time error of the exponents at $10^5$
 steps and below the gaps of the attractors of interest. The twins of~\cite{twins2022} have $\Lambda_2\approx1.3\cdot10^{-4}$,
 which the threshold treats as zero. $\beta_{\min}=10^{-4}$ follows~\cite{twins2022}.
 
 \paragraph{Limitations.} The labels are finite-time and threshold-based. Near a boundary, a pixel can change its label
-with the orbit length or the start. The flags of Section~\ref{sec:flags} mark the unsettled ones.
+with the orbit length or the start. The flags of Section~\ref{sec:flags} demote unsettled labels to chaotic.
 
 %======================================================================
 \section{Angles and areas, or singular values?}\label{sec:compare}
@@ -676,16 +711,17 @@ timed with the closed-form eigenvalue. The range includes the measured extra cos
 \end{table}
 
 \begin{itemize}
-\item \textbf{The forward pass is needed in both routes.} Exponents from block products have a bias of order $c_i/L$
-  (about $0.7/50=0.014$ at $L=50$), far above \code{le\_zero}. The record gaps need the area increment of every step
-  along $\Ecu$, which only the forward normal gives.
+\item \textbf{The forward pass is needed in both routes.} For the tested constant Jacobian, exponents from block
+  products have a bias of order $c_i/L$ (about $0.7/50=0.014$ at $L=50$), far above \code{le\_zero}.
+  The record gaps need the area increment of every step along $\Ecu$, which only the forward normal gives.
 \item \textbf{Angles route} (current default): $33+2.5+41\approx77$\,ns per step and 64\,MB per thread for the
   segments.
 \item \textbf{Singular-value route} (forward pass, record gaps, one gap length): $33+2.5+35\approx71$\,ns per step and
   no stored segments. That is about 8\% faster. With two lengths, as the grid study recommends for robustness
   ($L=30$ and 50), it is about $106$\,ns and slower than the angles.
-\item The same products also give the gap $\ln s_1-\ln s_2$ for the splitting of index 1, which the hyperbolic label
-  with one unstable direction needs. No extra work is needed for it.
+\item The gap $\ln s_1-\ln s_2$ would test domination for a hyperbolic label with one unstable direction.
+  The same products give this gap at no extra cost.
+  The current hyperbolic rule uses $\Lambda_2$ and the resolved minimum $\beta_1$.
 \end{itemize}
 So neither route is much faster. The real difference is memory: the singular-value route streams and stores nothing,
 which matters for many threads or higher dimensions.
@@ -703,6 +739,12 @@ which matters for many threads or higher dimensions.
 \item \textbf{In practice} both separate the classes well on these maps. The angle cutoff sits in a nearly empty band,
   and the normalized gap $g_{30}=M_{30}/(30(\Lambda_2-\Lambda_3))$ reached a pooled AUC of 0.9998. The two minima follow
   the same events (Section~\ref{sec:svgap}). The angle is a little sharper, and it costs nothing extra per sample.
+  The survey used $301\times301$ grids with $B$ from 0.1 to 0.9 and $H=10^7$.
+  The gap $g_{30}$ separated PH from angle-rejected pixels with AUC 0.997 for quadratic maps and 0.983 for cubic maps.
+  Disagreements arose in strongly dissipative cubic maps with $B=0.3$ to $0.5$ and $\Lambda_2-\Lambda_3=0.7$ to $1.2$.
+  Near-tangencies can pass in fewer than 30 steps in these maps.
+  The drift of the gap minimum from $10^6$ to $10^7$ still agreed with the angle.
+  A fixed $g_{30}$ cutoff disagreed.
 \end{itemize}
 
 \subsection{Closeness to the theory}
@@ -764,13 +806,19 @@ The tests check properties with known answers, not only earlier outputs.
   \end{itemize}
 \item \textbf{Exact answers for products:}
   \begin{itemize}
-  \item for a constant Jacobian, $\ln s_i(L) = L\ln\abs{\mu_i}+c_i$ with constants $c_i$ from the left and right
-    eigenvectors, checked at $L=1000$ to $10^{-9}$;
+  \item for a constant Jacobian with eigenvalues of distinct moduli, $\ln s_i(L) = L\ln\abs{\mu_i}+c_i+o(1)$ as $L$
+    grows. The constants $c_i$ come from the left and right eigenvectors.
+    The test checks the formula without the $o(1)$ term at $L=1000$ to $10^{-9}$.
+    A repeated modulus or a Jordan block can change the correction.
+    A size-three Jordan block with nonzero eigenvalue adds about $2\ln L$ to $\ln s_1(L)$.
   \item a repeated singular value gives a zero gap;
   \item a nearly repeated case matches its 80-digit value to $10^{-14}$.
   \end{itemize}
-\item \textbf{Consistency:} the prefix minima equal the final minima of shorter runs from the same start, bit for bit.
-  The results do not depend on the segment length.
+\item \textbf{Consistency:} the $\beta_2$ prefix minimum agrees with a shorter run from the same start within a relative
+  tolerance of $10^{-12}$ in the test. The segmentation test compares exponents and angle minima within an absolute
+  tolerance of $10^{-12}$. Angle minima can differ by the convergence error of the backward vectors.
+  At a fixed point with $\Lambda_2=\Lambda_3$, the backward vector need not converge. The raw minima can then differ.
+  The singular-value prefix test compares the minima bit for bit.
 \item \textbf{Mutation checks:} deliberate errors in the formulas (a sign in $J^{-T}$, $J^{-1}$ in place of $J^{-T}$, a
   missing $\ln\abs B$, a wrong prefix) must make a test fail.
 \end{itemize}
@@ -789,8 +837,8 @@ Structured Jacobian products & $\le3$ mult.\ per product & specific to~\eqref{eq
 Single vectors for $\Lambda_i$ & 2 vectors per step & statistical error $\sim n^{-1/2}$ & Benettin with QR \\
 Single vectors for angles & 2 more vectors, 64\,B/step stored & finite-sample minimum, transversality only & covariant Lyapunov vectors \\
 Record gaps & 1 add per margin & two horizons, finite orbit & sliding windows, block statistics \\
-Singular-value gap & 2 products, 1 eigenvalue per block & aligned blocks, length choice & product SVD, sliding blocks \\
-Jacobi for $\lambda_{\max}$ & $\le4$ sweeps per norm, two norms per block & slower than the closed form & closed form, Eigen QR solver \\
+Singular-value gap & 2 products, largest eigenvalues of $PP^T$ and $QQ^T$ & aligned blocks, length choice & product SVD, sliding blocks \\
+Jacobi for $\lambda_{\max}$ & 2 to 4 sweeps typical, 8 at most per norm & slower than the closed form & closed form, Eigen QR solver \\
 SplitMix64 seeds & 7 SplitMix64 steps per orbit & offsets repeat across equal grids & Philox, Threefry \\
 \bottomrule
 \end{tabularx}
@@ -846,6 +894,14 @@ $z_{k+1}=f(z_{k-2},z_{k-1},z_k)$.
 In both cases the new value exceeds the two values before it, so the same bound applies at the next step. By induction
 $\abs z$ increases at every step, faster than geometrically.
 
+\begin{remark}
+These parameter bounds are sufficient. With a start below 10 in magnitude, the same argument needs only
+$\abs{M_1}+10(\abs B+\abs{M_2})<90$ for the quadratic family and $\abs A+\abs B+\abs C<49$ for the cubic family.
+At $Z=10$, the quadratic lower bound exceeds 10 under the first inequality.
+For the cubic map, $Z^2/2=50$ at the crossing threshold, which gives the second inequality.
+After division by $Z$, both growth conditions become weaker as $Z$ increases.
+\end{remark}
+
 \subsection{Bounded record gaps under uniform expansion}\label{app:gaps}
 
 Assume~\eqref{eq:uniform} with $\lambda>\varepsilon$, and let $t$ be a record, so $A_\varepsilon(t)$ is the maximum so
@@ -863,7 +919,8 @@ the tangent
 \[
   t=\frac{g_{pq}}{h+\operatorname{sign}(h)\sqrt{h^2+g_{pq}^2}},
 \]
-which is the smaller root of $t^2+2(h/g_{pq})t-1=0$, so $\abs t\le1$. With $c=1/\sqrt{1+t^2}$ and $s=tc$:
+where $\operatorname{sign}(0)=+1$, as in \code{std::copysign(x, +0.)}.
+This gives a root of $t^2+2(h/g_{pq})t-1=0$ with $\abs t\le1$. With $c=1/\sqrt{1+t^2}$ and $s=tc$:
 \[
   g_{pp}\leftarrow g_{pp}-t\,g_{pq},\qquad g_{qq}\leftarrow g_{qq}+t\,g_{pq},\qquad g_{pq}\leftarrow0,
 \]

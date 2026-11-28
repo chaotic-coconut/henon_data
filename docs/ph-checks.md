@@ -97,6 +97,8 @@ With confirmation on, the pilot must qualify for confirmation with its stored an
 With confirmation off, the stored config must have angles on. The point tool forces angles
 on for diagnostics. Those diagnostics cannot change the stored run's eligibility.
 
+The flag thresholds are calibrated for H = 1e7 with a prefix of 1e6. Shorter horizons demote real PH pixels.
+
 Regime 3 in the generator output means all checks passed.
 Rows with regime 2 and flags that are not both null passed the PH rule but failed a check.
 
