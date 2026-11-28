@@ -2,8 +2,8 @@
 family = "cubic"
 B = 0.7
 [grid]
-x = { name = "A", min = -1.2, max = -0.6, n = 301 }
-y = { name = "C", min = 0.6, max = 1.1, n = 251 }
+x = { name = "A", min = -1.20, max = -0.60, n = 1001 }
+y = { name = "C", min = 0.60, max = 1.10, n = 1001 }
 attempts = 1
 delta = 0.01
 [analysis]
@@ -14,10 +14,11 @@ segment = 1000000
 angles = true
 histogram_bins = 0
 window_length = 4096
+sv_gap_product_steps = 30
 [labels]
 le_zero = 1e-3
 beta_min = 1e-4
 confirm_steps = 10000000
 [output]
-directory = "data/twins_1e7"
-chunk_pixels = 2500
+directory = "data/charts/cubic_b07"
+chunk_pixels = 10000

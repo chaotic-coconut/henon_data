@@ -1,9 +1,9 @@
 [map]
-family = "quadratic"
-B = 0.7
+family = "cubic"
+B = 0.6
 [grid]
-x = { name = "M1", min = -0.12, max = 0.20, n = 1001 }
-y = { name = "M2", min = 0.68, max = 0.98, n = 1001 }
+x = { name = "A", min = -1.26, max = -0.70, n = 1001 }
+y = { name = "C", min = 0.55, max = 1.00, n = 1001 }
 attempts = 1
 delta = 0.01
 [analysis]
@@ -14,10 +14,11 @@ segment = 1000000
 angles = true
 histogram_bins = 0
 window_length = 4096
+sv_gap_product_steps = 30
 [labels]
 le_zero = 1e-3
 beta_min = 1e-4
 confirm_steps = 10000000
 [output]
-directory = "data/quad_1e7"
+directory = "data/charts/cubic_b06"
 chunk_pixels = 10000
