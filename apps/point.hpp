@@ -43,7 +43,8 @@ namespace henon_data
     const auto task = make_task(cfg, i, j, attempt);
     const auto pilot_steps = cfg.analysis.n_steps;
     const auto horizon = label_detail::label_horizon(pilot_steps, cfg.labels);
-    // A request gets flags only at the label horizon H if the generator ran H for that pixel.
+    // A request gets flags only at the label horizon H, and only if the generator would run H for that pixel.
+    // The tool replays the pilot to decide this. It does not read the generator output.
     // See docs/ph-checks.md, section 5.
     const bool confirm_at_horizon = n_steps == horizon && horizon > pilot_steps;
     const bool needs_pilot_for_margins =

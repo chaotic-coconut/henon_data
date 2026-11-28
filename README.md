@@ -35,7 +35,7 @@ The hyperbolic label shows necessary conditions for index-1 hyperbolicity on the
 The generator confirms only pilot labels 3 and 4 when `confirm_steps` exceeds
 `n_steps`. The confirmation starts from the same initial state.
 
-Regime 3 means the PH rule and both uniformity checks passed.
+In generator rows, regime 3 means the PH rule and both uniformity checks passed.
 Rows with regime 2 and flags that are not both null passed the PH rule but failed a check.
 `area_drift` checks for record gap growth.
 `beta2_unresolved` checks for a decrease in the sine of the minimum beta2.
@@ -143,3 +143,6 @@ The point tool reads the stored config in `run_dir`. Supply zero-based indices,
 the measured step count, a positive `window_length`, and the histogram bin count.
 Use zero bins to disable histograms. The tool enables angles and writes
 `points.parquet` and `windows.parquet` to `out_dir`.
+At the label horizon H, the point tool gives the same label and flags
+as the generator. At other step counts, it reports the PH rule result
+without the checks. Then regime 3 can appear with null flags.

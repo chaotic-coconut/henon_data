@@ -65,9 +65,10 @@ namespace henon_data
   constexpr double quadratic_kappa(const henon_map &m) { return m.B + m.M2 - 1.; }
 
   // The fixed points (z, z, z) of the quadratic family solve z^2 - kappa z - M1 = 0. Their multipliers solve
-  // lambda^3 + 2 z lambda^2 - M2 lambda - B = 0. At the larger root z+, the fixed point is stable or a saddle with one
-  // multiplier below -1 (after a period doubling). The attractors of interest contain this saddle and its unstable
-  // manifold. At the smaller root z-, one multiplier is above +1, and the fixed point lies near the basin boundary.
+  // lambda^3 + 2 z lambda^2 - M2 lambda - B = 0. The start box uses the larger root z+.
+  // At almost all PH pixels of the B survey, z+ is a saddle with one multiplier below -1 (after a period doubling).
+  // The attractors of interest contain this saddle and its unstable manifold. Elsewhere z+ can have two unstable
+  // multipliers. At the smaller root z-, at least one multiplier is above +1.
   inline std::optional<double> quadratic_fixed_point(const henon_map &m)
   {
     const double kappa = quadratic_kappa(m);

@@ -466,7 +466,8 @@ A null flag means the check could not run. The output keeps the flags.
   The default is $f=\tfrac14$. Without confirmation only the zero margin exists, so the config requires this fraction
   to be zero.
 \end{itemize}
-Regime 3 means that the PH rule and both checks passed.
+In the generator output, regime 3 means that the PH rule and both checks passed.
+At other step counts, \code{henon\_point} reports the PH rule result with null flags.
 Rows with regime 2 and flags that are not both null passed the PH rule but failed a check.
 
 The flag thresholds are calibrated for $H=10^7$ with a prefix of $10^6$.

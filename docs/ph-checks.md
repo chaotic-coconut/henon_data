@@ -91,7 +91,7 @@ A true or null flag gives regime 2. The output keeps the flags in both cases.
   If the margin entry is missing, the flag is null.
   Without confirmation, only the zero margin is available, so `area_margin_decide` must be zero.
 
-A point request gets flags only at H and only if the generator ran H for that pixel.
+A point request gets flags only at H, and only if the generator would run H for that pixel.
 Other point requests report the rule result with null flags.
 With confirmation on, the pilot must qualify for confirmation with its stored angle setting.
 With confirmation off, the stored config must have angles on. The point tool forces angles
