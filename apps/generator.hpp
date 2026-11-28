@@ -167,7 +167,7 @@ namespace henon_data
       {
         if (std::filesystem::exists(folder))
           for (const auto &entry : std::filesystem::directory_iterator(folder))
-            if (entry.is_regular_file() && entry.path().extension() == ".parquet")
+            if (entry.path().extension() == ".parquet" && std::filesystem::is_regular_file(entry.symlink_status()))
               existing_files.push_back(entry.path());
       }
       if (!existing_files.empty() && (build.git_hash.ends_with("-dirty") || build.git_hash == "unknown"))
@@ -176,13 +176,21 @@ namespace henon_data
       std::ranges::sort(existing_files);
       for (const auto &path : existing_files)
         check_metadata(path);
+      const auto has_validated_file = [&existing_files](const std::filesystem::path &path)
+      {
+        if (std::ranges::binary_search(existing_files, path))
+          return true;
+        if (std::filesystem::exists(std::filesystem::symlink_status(path)))
+          throw std::runtime_error(path.string() + " is not a validated regular chunk file");
+        return false;
+      };
       std::vector<bool> done(static_cast<std::size_t>(chunks));
       for (const auto chunk : std::views::iota(std::int64_t{0}, chunks))
       {
         const auto filename = chunk_filename(chunk);
-        done[static_cast<std::size_t>(chunk)] =
-            std::filesystem::exists(directory / "points" / filename) &&
-            (cfg.analysis.window_length == 0 || std::filesystem::exists(directory / "windows" / filename));
+        const bool points_done = has_validated_file(directory / "points" / filename);
+        const bool windows_done = cfg.analysis.window_length == 0 || has_validated_file(directory / "windows" / filename);
+        done[static_cast<std::size_t>(chunk)] = points_done && windows_done;
       }
       return done;
     }

@@ -25,7 +25,7 @@ Each gap must exceed `le_zero`.
 |---|---|
 | 0 escaped | abs(z) >= 10 or z is NaN |
 | 1 regular | LE1 < `le_zero` |
-| 3 pseudohyperbolic | LE1 + LE2 > 0 and beta2 > `beta_min` |
+| 3 pseudohyperbolic | LE1 + LE2 > 0, LE3 < 0, and beta2 > `beta_min` |
 | 4 hyperbolic | LE2 < -`le_zero` and beta1 > `beta_min` |
 | 2 chaotic | None of the earlier rules |
 
@@ -50,7 +50,7 @@ A TOML config has five tables. The parser requires the keys marked **required**.
 | `map` | `B` | Required | Finite parameter with `1e-6 <= abs(B) < 1` for a dissipative map |
 | `grid` | `x`, `y` | Required | Axes with `name`, `min`, `max`, and `n` |
 | `grid` | `attempts` | Required | Starts per pixel |
-| `grid` | `delta` | Required | Half-width of the start box, in state units |
+| `grid` | `delta` | Required | Half-width of the start box, in state units, with `0 < delta <= 1` |
 | `analysis` | `n_transient` | Required | Steps before vector relaxation |
 | `analysis` | `n_relax` | Required | Steps for vector relaxation and overlap, at least 10,000 |
 | `analysis` | `n_steps` | Required | Measured steps in the first run, called the pilot when confirmation is on |
@@ -72,6 +72,8 @@ A TOML config has five tables. The parser requires the keys marked **required**.
 Use the examples in [configs](configs) for complete input files.
 Use M1 and M2 as the quadratic axes or A and C as the cubic axes.
 Each axis includes its endpoints and needs at least two grid points.
+The quadratic axes require `abs(M1) <= 1` and `abs(M2) <= 1` across the grid.
+The cubic axes require `max abs(A) + max abs(C) + abs(B) <= 4`, using the endpoint magnitudes.
 A nonzero singular-value product length must be at least two steps and fit in the prefix of the first run.
 The margin fractions must be finite, nonnegative, and strictly increasing.
 The deciding fraction must appear in the list. The fall ratio must be in (0, 1].
@@ -81,6 +83,8 @@ The deciding fraction must appear in the list. The fall ratio must be in (0, 1].
 Each generator chunk has a points file under `points/`. Chunks also have a file under
 `windows/` if `window_length` is positive. The metadata includes the input TOML, build
 information, label names, and the effective `ph_checks` settings.
+Each chunk file also stores its zero-based `chunk_index` and its `table_kind`
+(`points` or `windows`).
 
 ### Points table
 

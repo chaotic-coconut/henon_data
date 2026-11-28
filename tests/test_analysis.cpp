@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <iomanip>
 #include <iterator>
+#include <limits>
 #include <numeric>
 #include <optional>
 #include <utility>
@@ -734,6 +735,35 @@ TEST_CASE("The PH rule takes priority over the index-1 hyperbolic rule", "[analy
   result.lyapunov_exponents = {0.69, -0.29, -0.69};
   result.min_beta1 = result.min_beta2 = 0.1;
   REQUIRE(classify(result, {}) == regime::pseudohyperbolic);
+}
+
+TEST_CASE("A NaN beta2 gap leaves the angle unresolved", "[analysis]")
+{
+  analysis result{};
+  result.orbit_status = status::success;
+  result.lyapunov_exponents = {0.4, -0.1, std::numeric_limits<double>::quiet_NaN()};
+  result.min_beta2 = 0.1;
+  CHECK(classify(result, {}) == regime::chaotic);
+  clear_unresolved_angles(result, {});
+  REQUIRE_FALSE(result.min_beta2.has_value());
+}
+
+TEST_CASE("A cubic fixed point with three expanding multipliers classifies as chaotic", "[analysis]")
+{
+  const auto m = cubic(4.75, -7.375, 3.75);
+  constexpr vec3 s{};
+  REQUIRE(m.step(s) == s);
+  label_options label_settings;
+  label_settings.confirm_steps = 0;
+  const auto labelled = label_orbit(m, s, options(), label_settings);
+  require_success(labelled.result);
+  const auto &le = labelled.result.lyapunov_exponents;
+  CAPTURE(le);
+  // The fixed point multipliers are 2, 1.5 and 1.25. Allow 1e-10 for rounding in the measured sums.
+  CHECK_THAT(le[0], Catch::Matchers::WithinAbs(std::log(2.), 1e-10));
+  CHECK_THAT(le[1], Catch::Matchers::WithinAbs(std::log(1.5), 1e-10));
+  CHECK_THAT(le[2], Catch::Matchers::WithinAbs(std::log(1.25), 1e-10));
+  REQUIRE(labelled.label == regime::chaotic);
 }
 
 TEST_CASE("Analysis starting near a saddle is not mistaken for a fixed point", "[analysis]")

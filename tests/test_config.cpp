@@ -144,6 +144,33 @@ TEST_CASE("Configuration rejects invalid keys types and values", "[config]")
   }
 }
 
+TEST_CASE("Configuration rejects values outside the escape bounds", "[config]")
+{
+  SECTION("quadratic axis ends above one")
+  {
+    const auto text = changed("max = 0.90", "max = 1.01");
+    REQUIRE_THROWS_MATCHES(parse_config(text), std::runtime_error,
+                           Catch::Matchers::Message("quadratic grid requires abs(M1) <= 1 and abs(M2) <= 1"));
+  }
+  SECTION("cubic endpoint magnitudes exceed the combined bound")
+  {
+    const auto text = R"([map]
+family = "cubic"
+B = 0.7
+[grid]
+x = { name = "A", min = -2.5, max = -0.6, n = 20 }
+y = { name = "C", min = 0.8, max = 0.9, n = 17 }
+)" + std::string(base.substr(base.find("attempts = 2")));
+    REQUIRE_THROWS_MATCHES(parse_config(text), std::runtime_error,
+                           Catch::Matchers::Message("cubic grid requires max abs(A) + max abs(C) + abs(B) <= 4"));
+  }
+  SECTION("start box delta exceeds one")
+  {
+    const auto text = changed("delta = 0.01", "delta = 1.5");
+    REQUIRE_THROWS_MATCHES(parse_config(text), std::runtime_error, Catch::Matchers::Message("grid.delta must be in (0, 1]"));
+  }
+}
+
 TEST_CASE("Loading configuration preserves CRLF bytes exactly", "[config]")
 {
   std::string bytes;

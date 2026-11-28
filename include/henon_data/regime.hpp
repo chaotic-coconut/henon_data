@@ -71,30 +71,30 @@ namespace henon_data
 
   namespace label_detail
   {
-    // An angle between two Oseledets subspaces exists only when their exponents differ by more than le_zero.
+    // Resolve an angle between two Oseledets subspaces only when its exponent gap exceeds le_zero.
     // beta1 compares E^u and E^cs and needs LE1 - LE2 > le_zero. beta2 compares E^ss and E^cu and needs LE2 - LE3 > le_zero.
-    // The form !(gap <= le_zero) keeps an angle when the gap is NaN.
     inline bool beta1_resolved(const analysis &result, double le_zero)
     {
       const auto &le = result.lyapunov_exponents;
-      return !(le[0] - le[1] <= le_zero);
+      return le[0] - le[1] > le_zero;
     }
 
     inline bool beta2_resolved(const analysis &result, double le_zero)
     {
       const auto &le = result.lyapunov_exponents;
-      return !(le[1] - le[2] <= le_zero);
+      return le[1] - le[2] > le_zero;
     }
   } // namespace label_detail
 
   // Rules in priority order:
   //   escaped      the orbit escaped
   //   regular      LE1 < le_zero
-  //   PH           LE1 + LE2 > 0 and beta2 > beta_min
+  //   PH           LE1 + LE2 > 0, LE3 < 0 and beta2 > beta_min
   //   hyperbolic   LE2 < -le_zero and beta1 > beta_min, the index-1 signature
   //   chaotic      none of the above
-  // A missing or unresolved angle fails its test. The index-2 signature (LE2 > le_zero, beta2 > beta_min) passes the PH test,
-  // so it has no rule of its own. The hyperbolic rule gives necessary conditions for one unstable direction, not a proof.
+  // A missing or unresolved angle fails its test.
+  // The PH rule covers an index-2 signature (LE2 > le_zero, beta2 > beta_min) with LE3 < 0.
+  // The hyperbolic rule gives necessary conditions for one unstable direction, not a proof.
   inline regime classify(const analysis &result, const label_options &label_settings)
   {
     if (result.orbit_status == status::escaped)
@@ -102,7 +102,8 @@ namespace henon_data
     const auto &le = result.lyapunov_exponents;
     if (le[0] < label_settings.le_zero)
       return regime::regular;
-    if (le[0] + le[1] > 0. && result.min_beta2 && label_detail::beta2_resolved(result, label_settings.le_zero) &&
+    // For abs(B) < 1, LE1 + LE2 > 0 already gives LE3 < 0. The test guards direct calls with other B.
+    if (le[0] + le[1] > 0. && le[2] < 0. && result.min_beta2 && label_detail::beta2_resolved(result, label_settings.le_zero) &&
         *result.min_beta2 > label_settings.beta_min)
       return regime::pseudohyperbolic;
     if (le[1] < -label_settings.le_zero && result.min_beta1 && label_detail::beta1_resolved(result, label_settings.le_zero) &&

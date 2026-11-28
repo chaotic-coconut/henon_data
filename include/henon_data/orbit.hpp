@@ -14,9 +14,9 @@ namespace henon_data
     escaped = 1
   };
 
-  // With abs(M1), abs(M2), abs(B) <= 1 (quadratic) or abs(A) + abs(C) + abs(B) <= 4 (cubic), an orbit that
-  // reaches abs(z) >= 10 does not come back below 10. All example configs meet these bounds.
-  // For other parameters, 10 is only a practical cutoff, and a bounded orbit can be marked escaped.
+  // The config enforces abs(M1), abs(M2) <= 1 (quadratic) or abs(A) + abs(C) + abs(B) <= 4 (cubic), with abs(B) < 1,
+  // and a start box with delta <= 1 around the center. Then the two values before the first step with abs(z) >= 10
+  // are below 10, and abs(z) grows at every later step. So an escape at this limit is a true escape.
   inline constexpr double escape_limit = 10.;
 
   // NaN counts as an escape.

@@ -426,6 +426,23 @@ TEST_CASE("Generator refuses files with the wrong chunk identity on resume", "[g
   }
 }
 
+TEST_CASE("Generator rejects a directory at an expected chunk file path", "[generator]")
+{
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("henon-resume-directory-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  REQUIRE(std::filesystem::create_directory(root));
+  const temporary_directory cleanup{root};
+  const auto cfg = parse_config(small_config(root));
+  const build_info build{"a", "test-compiler", "Release"};
+  std::ostringstream progress;
+  REQUIRE(run(cfg, build, progress).chunks_computed == 2);
+  const auto points = root / "points/part-00001.parquet";
+  REQUIRE(std::filesystem::remove(points));
+  REQUIRE(std::filesystem::create_directory(points));
+  const auto message = points.string() + " is not a validated regular chunk file";
+  REQUIRE_THROWS_MATCHES(run(cfg, build, progress), std::runtime_error, Catch::Matchers::Message(message));
+}
+
 TEST_CASE("Generator validates later chunks before recomputing an incomplete chunk", "[generator]")
 {
   const auto root = std::filesystem::temp_directory_path() /

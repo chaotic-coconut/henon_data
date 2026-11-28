@@ -166,12 +166,19 @@ namespace henon_data
       throw std::runtime_error("grid.y.name is not a parameter of map.family");
     if (c.x.name == c.y.name)
       throw std::runtime_error("grid.y.name must differ from grid.x.name");
+    // The escape bound uses the largest parameter magnitudes over the grid.
+    const double abs_x = std::max(std::abs(c.x.min), std::abs(c.x.max));
+    const double abs_y = std::max(std::abs(c.y.min), std::abs(c.y.max));
+    if (c.family == map_family::quadratic && (abs_x > 1. || abs_y > 1.))
+      throw std::runtime_error("quadratic grid requires abs(M1) <= 1 and abs(M2) <= 1");
+    if (c.family == map_family::cubic && abs_x + abs_y + abs_B > 4.)
+      throw std::runtime_error("cubic grid requires max abs(A) + max abs(C) + abs(B) <= 4");
     c.attempts = value<std::int64_t>(grid, "attempts", "grid");
     if (c.attempts < 1)
       throw std::runtime_error("grid.attempts must be >= 1");
     c.delta = value<double>(grid, "delta", "grid");
-    if (!(c.delta > 0.))
-      throw std::runtime_error("grid.delta must be > 0");
+    if (!(c.delta > 0. && c.delta <= 1.))
+      throw std::runtime_error("grid.delta must be in (0, 1]");
 
     auto &a = c.analysis;
     a.n_transient = value<std::int64_t>(analysis_table, "n_transient", "analysis");
