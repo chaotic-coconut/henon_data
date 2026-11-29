@@ -76,9 +76,11 @@ TEST_CASE("Configuration parses every required field and preserves the input", "
   REQUIRE(c.labels.le_zero == 2e-3);
   REQUIRE(c.labels.beta_min == 5e-5);
   REQUIRE(c.labels.confirm_steps == 3000000);
-  REQUIRE(c.labels.area_margin_fractions == std::vector{0.0, 0.125, 0.25});
-  REQUIRE(c.labels.area_margin_decide == 0.25);
-  REQUIRE(c.labels.area_drift_min == 3);
+  REQUIRE(c.analysis.area_windows == std::vector<std::int64_t>{250, 500, 1000, 2000});
+  REQUIRE(c.labels.area_rate_window == 500);
+  REQUIRE(c.labels.area_rate_min == 1e-3);
+  REQUIRE(c.labels.area_long_window == 1000);
+  REQUIRE(c.labels.area_keep_ratio == 0.75);
   REQUIRE(c.labels.beta2_fall_ratio == 0.8);
   REQUIRE(c.directory == "data/quad_test");
   REQUIRE(c.chunk_pixels == 100);
@@ -118,10 +120,19 @@ TEST_CASE("Configuration rejects invalid keys types and values", "[config]")
       {"chunk_pixels = 100", "chunk_pixels = 0", "output.chunk_pixels"},
       {"n_relax = 15000", "n_relax = 9999", "n_relax must be >= 10000"},
       {"confirm_steps = 3000000", "confirm_steps = 50000", "labels.confirm_steps"},
-      {"[labels]", "[labels]\narea_margins = [-0.1, 0.25]", "labels.area_margins"},
-      {"[labels]", "[labels]\narea_margins = [0.25, 0.125]", "labels.area_margins"},
-      {"[labels]", "[labels]\narea_margin_decide = 0.5", "labels.area_margin_decide"},
-      {"[labels]", "[labels]\narea_drift_min = 0", "labels.area_drift_min"},
+      {"[analysis]", "[analysis]\narea_windows = [500, 250, 1000]", "area_windows"},
+      {"[analysis]", "[analysis]\narea_windows = [1, 500, 1000]", "area_windows"},
+      {"[analysis]", "[analysis]\narea_windows = [500, 1000, 10001]", "area_windows"},
+      {"[analysis]", "[analysis]\narea_windows = [500.0, 1000.0]", "area_windows"},
+      {"[labels]", "[labels]\narea_rate_window = 700", "labels.area_rate_window"},
+      {"[labels]", "[labels]\narea_long_window = 700", "labels.area_long_window"},
+      {"[labels]", "[labels]\narea_rate_min = -1", "labels.area_rate_min"},
+      {"[labels]", "[labels]\narea_rate_min = inf", "labels.area_rate_min"},
+      {"[labels]", "[labels]\narea_keep_ratio = 0", "labels.area_keep_ratio"},
+      {"[labels]", "[labels]\narea_keep_ratio = 1.5", "labels.area_keep_ratio"},
+      {"[labels]", "[labels]\narea_margins = [0, 0.25]", "Unknown key: labels.area_margins"},
+      {"[labels]", "[labels]\narea_margin_decide = 0", "Unknown key: labels.area_margin_decide"},
+      {"[labels]", "[labels]\narea_drift_min = 3", "Unknown key: labels.area_drift_min"},
       {"[labels]", "[labels]\nbeta2_fall_ratio = 0", "labels.beta2_fall_ratio"},
       {"[labels]", "[labels]\nbeta2_fall_ratio = 1.5", "labels.beta2_fall_ratio"},
       {"n = 20", "n = 2147483649", "supported integer sizes"},
@@ -144,17 +155,19 @@ TEST_CASE("Configuration rejects invalid keys types and values", "[config]")
   }
 }
 
-TEST_CASE("Configuration requires a zero deciding fraction without confirmation", "[config]")
+TEST_CASE("Configuration accepts custom area windows without confirmation", "[config]")
 {
-  for (const int confirm_steps : {0, 100000})
-  {
-    CAPTURE(confirm_steps);
-    const auto line = "confirm_steps = " + std::to_string(confirm_steps);
-    CHECK_THROWS_WITH(parse_config(changed("confirm_steps = 3000000", line + "\narea_margin_decide = 0.25")),
-                      "labels.area_margin_decide must be 0 when confirmation is off");
-    const auto cfg = parse_config(changed("confirm_steps = 3000000", line + "\narea_margin_decide = 0"));
-    CHECK(cfg.labels.area_margin_decide == 0.);
-  }
+  auto text = changed("[analysis]", "[analysis]\narea_windows = [100, 300]");
+  text.replace(text.find("[labels]"), 8,
+               "[labels]\narea_rate_window = 100\narea_long_window = 300\narea_rate_min = 0\narea_keep_ratio = 1");
+  text.replace(text.find("confirm_steps = 3000000"), 23, "confirm_steps = 0");
+  const auto cfg = parse_config(text);
+  CHECK(cfg.labels.confirm_steps == 0);
+  CHECK(cfg.analysis.area_windows == std::vector<std::int64_t>{100, 300});
+  CHECK(cfg.labels.area_rate_window == 100);
+  CHECK(cfg.labels.area_long_window == 300);
+  CHECK(cfg.labels.area_rate_min == 0.);
+  CHECK(cfg.labels.area_keep_ratio == 1.);
 }
 
 TEST_CASE("Configuration rejects values outside the escape bounds", "[config]")

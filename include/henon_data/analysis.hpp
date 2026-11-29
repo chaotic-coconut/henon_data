@@ -5,9 +5,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "henon_data/henon.hpp"
@@ -33,7 +35,7 @@ namespace henon_data
     bool angles = true;                    // The backward pass computes the angle minima.
     std::size_t histogram_bins = 0;        // Histograms require angles. Zero disables them.
     std::int64_t window_length = 0;        // The run saves this many z values. Zero disables the saved series.
-    std::vector<double> area_margins;      // The gaps use absolute log-area margins. An empty list disables the record gaps.
+    std::vector<std::int64_t> area_windows; // Empty disables area window measurements.
     std::int64_t sv_gap_product_steps = 0; // Each Jacobian product spans this many measured steps. Zero disables the check.
     bool diagnostics = false;              // Collect window series and checkpoint measurements.
   };
@@ -60,8 +62,13 @@ namespace henon_data
       return "histogram_bins requires angles";
     if (opt.sv_gap_product_steps != 0 && (opt.sv_gap_product_steps < 2 || opt.sv_gap_product_steps > prefix_steps(opt.n_steps)))
       return "sv_gap_product_steps must be 0 or between 2 and n_steps / 10";
-    if (std::ranges::any_of(opt.area_margins, [](double margin) { return !std::isfinite(margin) || margin < 0.; }))
-      return "area_margins must be finite and nonnegative";
+    if (!opt.area_windows.empty())
+    {
+      if (opt.area_windows.front() < 2 || opt.area_windows.back() > prefix_steps(opt.n_steps))
+        return "area_windows must be between 2 and n_steps / 10";
+      if (std::ranges::adjacent_find(opt.area_windows, std::greater_equal{}) != opt.area_windows.end())
+        return "area_windows must be strictly increasing";
+    }
     return {};
   }
 
@@ -73,12 +80,27 @@ namespace henon_data
     std::uint64_t below = 0;           // sin beta < 10^log10_lo, including 0
   };
 
-  struct area_gap
+  struct area_window_statistics
   {
-    std::int64_t prefix = 0;
-    std::int64_t final = 0;
+    double min_rate = std::numeric_limits<double>::quiet_NaN();
+    std::int64_t nonpositive = 0;
 
-    bool operator==(const area_gap &) const = default;
+    bool operator==(const area_window_statistics &) const = default;
+  };
+
+  struct area_statistics
+  {
+    std::vector<area_window_statistics> windows;
+    double drawdown = 0.;
+
+    bool operator==(const area_statistics &) const = default;
+  };
+
+  struct sv_window_statistics
+  {
+    double min_area_rate = std::numeric_limits<double>::quiet_NaN();
+    double min_gap_rate = std::numeric_limits<double>::quiet_NaN();
+    std::int64_t count = 0;
   };
 
   // Measurements through the end of one checkpoint.
@@ -89,7 +111,8 @@ namespace henon_data
     double min_beta1;                         // Raw beta1 minimum in radians. NaN if unavailable.
     double min_beta2;                         // Raw beta2 minimum in radians. NaN if unavailable.
     double sv_gap_min;                        // Minimum gap over finished products. NaN before the first product.
-    std::vector<std::int64_t> area_gaps;      // Record gaps in the order of the measured margins.
+    area_statistics area;
+    std::vector<sv_window_statistics> sv_windows;
   };
 
   // Optional measurements for the point tool. An escaped run has empty series and no checkpoints.
@@ -101,6 +124,7 @@ namespace henon_data
     std::vector<float> sin_beta2;                   // Raw sine at the start of each window step. Empty with angles off.
     std::vector<double> sv_gap_blocks;              // Gaps for complete products in the window, in step order.
     std::vector<diagnostic_checkpoint> checkpoints; // One entry per checkpoint, in step order.
+    std::vector<std::optional<std::int64_t>> area_rate_argmin;
   };
 
   struct analysis
@@ -111,7 +135,7 @@ namespace henon_data
     std::optional<log_histogram> beta1_histogram, beta2_histogram;
     vec3 window_start{};             // state before the window
     std::vector<float> window;       // window[i] = z after i + 1 measurement steps
-    std::vector<area_gap> area_gaps; // same order as analysis_options::area_margins
+    area_statistics area_prefix, area_final;
     std::optional<double> min_beta2_prefix;
     std::optional<double> sv_gap_min_prefix, sv_gap_min_final;
     std::optional<henon_data::diagnostics> diagnostics; // Present only when the caller asks for diagnostics.
@@ -119,32 +143,142 @@ namespace henon_data
 
   namespace analysis_detail
   {
-    // A record is a step k where A(k) - margin * k exceeds its value at every earlier step.
-    // A tie leaves the record unchanged.
-    // The gap is the longest interval between records or from the last record to the current step.
-    class area_gap_tracker
+    class area_window_tracker
     {
     public:
-      explicit area_gap_tracker(double margin) : margin_(margin) {}
-
-      void push(double increment, std::int64_t step)
+      explicit area_window_tracker(const std::vector<std::int64_t> &lengths) : ring_(static_cast<std::size_t>(lengths.back()) + 1)
       {
-        distance_from_record_ += increment - margin_;
-        if (distance_from_record_ > 0.)
+        windows_.reserve(lengths.size());
+        for (const auto length : lengths)
+          windows_.push_back({length});
+      }
+
+      void push(double increment)
+      {
+        // Subtracting prefix sums retains rounding from only the last L additions,
+        // about L * 2^-53 * |A(k)| (below 1e-7 at 1e7 steps for the reference runs).
+        sum_ += increment;
+        ++step_;
+        if (++cursor_ == ring_.size())
+          cursor_ = 0;
+        ring_[cursor_] = sum_;
+        high_ = std::max(high_, sum_);
+        drawdown_ = std::max(drawdown_, high_ - sum_);
+        for (auto &window : windows_)
         {
-          longest_ = std::max(longest_, step - last_record_);
-          // Keep rounding error local to the gap instead of accumulating it over the whole run.
-          distance_from_record_ = 0.;
-          last_record_ = step;
+          if (step_ < window.length)
+            break;
+          const auto length = static_cast<std::size_t>(window.length);
+          const auto back = cursor_ >= length ? cursor_ - length : cursor_ + ring_.size() - length;
+          const double growth = sum_ - ring_[back];
+          window.nonpositive += growth <= 0.;
+          if (growth < window.min_growth)
+          {
+            window.min_growth = growth;
+            window.argmin = step_;
+          }
         }
       }
 
-      std::int64_t gap(std::int64_t step) const { return std::max(longest_, step - last_record_); }
+      area_statistics statistics() const
+      {
+        area_statistics result{{}, drawdown_};
+        result.windows.reserve(windows_.size());
+        for (const auto &window : windows_)
+        {
+          auto &stats = result.windows.emplace_back();
+          if (window.argmin != 0)
+            stats.min_rate = window.min_growth / window.length;
+          stats.nonpositive = window.nonpositive;
+        }
+        return result;
+      }
+
+      std::vector<std::optional<std::int64_t>> argmin() const
+      {
+        std::vector<std::optional<std::int64_t>> result;
+        result.reserve(windows_.size());
+        for (const auto &window : windows_)
+          result.push_back(window.argmin == 0 ? std::nullopt : std::optional{window.argmin});
+        return result;
+      }
 
     private:
-      double margin_;
-      double distance_from_record_ = 0.;
-      std::int64_t last_record_ = 0, longest_ = 0;
+      struct window_state
+      {
+        std::int64_t length;
+        double min_growth = std::numeric_limits<double>::infinity();
+        std::int64_t nonpositive = 0, argmin = 0;
+      };
+
+      std::vector<double> ring_;
+      std::vector<window_state> windows_;
+      std::size_t cursor_ = 0;
+      std::int64_t step_ = 0;
+      double sum_ = 0., high_ = 0., drawdown_ = 0.;
+    };
+
+    class sv_window_tracker
+    {
+    public:
+      struct completed_window
+      {
+        double log_area;
+        double log_gap;
+      };
+
+      sv_window_tracker(std::int64_t length, double B)
+          : length_(length), stride_(std::max(std::int64_t{1}, length / 8)),
+            capacity_(static_cast<std::size_t>(1 + (length - 1) / stride_)), B_(B), log_det_(length * std::log(std::abs(B)))
+      {
+        products_.reserve(capacity_);
+      }
+
+      std::optional<completed_window> push(const jac &j)
+      {
+        if (until_start_ == 0)
+        {
+          // At this stride the oldest product has finished before its slot is needed again.
+          if (next_slot_ == products_.size())
+            products_.emplace_back(B_);
+          else
+            products_[next_slot_].reset();
+          if (++next_slot_ == capacity_)
+            next_slot_ = 0;
+          until_start_ = stride_;
+        }
+        --until_start_;
+
+        std::optional<completed_window> completed;
+        for (auto &product : products_)
+        {
+          if (product.steps() == length_)
+            continue;
+          product.push(j.c, j.d);
+          if (product.steps() == length_)
+          {
+            const auto logs = product.log_singular_values();
+            completed = completed_window{log_det_ - logs[2], logs[1] - logs[2]};
+            const double area_rate = completed->log_area / length_;
+            const double gap_rate = completed->log_gap / length_;
+            statistics_.min_area_rate = statistics_.count == 0 ? area_rate : std::min(statistics_.min_area_rate, area_rate);
+            statistics_.min_gap_rate = statistics_.count == 0 ? gap_rate : std::min(statistics_.min_gap_rate, gap_rate);
+            ++statistics_.count;
+          }
+        }
+        return completed;
+      }
+
+      const sv_window_statistics &statistics() const { return statistics_; }
+
+    private:
+      std::int64_t length_, stride_;
+      std::size_t capacity_;
+      double B_, log_det_;
+      std::vector<jacobian_product> products_;
+      std::size_t next_slot_ = 0;
+      std::int64_t until_start_ = 0;
+      sv_window_statistics statistics_;
     };
 
     inline double normalize(vec3 &v)
@@ -199,15 +333,18 @@ namespace henon_data
         result_.orbit_status = status::success;
         result_.window_start = state;
         result_.window.resize(static_cast<std::size_t>(opt_.window_length));
-        result_.area_gaps.resize(opt_.area_margins.size());
-        area_trackers_.reserve(opt_.area_margins.size());
-        for (const double margin : opt_.area_margins)
-          area_trackers_.emplace_back(margin);
+        if (!opt_.area_windows.empty())
+          area_.emplace(opt_.area_windows);
         log_abs_B_ = std::log(std::abs(m.B));
         if (opt_.sv_gap_product_steps > 0)
           product_.emplace(m.B);
         if constexpr (Diagnostics)
+        {
+          sv_windows_.reserve(opt_.area_windows.size());
+          for (const auto length : opt_.area_windows)
+            sv_windows_.emplace_back(length, m.B);
           setup_diagnostics();
+        }
       }
 
       std::int64_t prefix() const { return prefix_; }
@@ -218,16 +355,12 @@ namespace henon_data
         sum_u_ += log_norm_u;
         const double log_norm_cu = std::log(norms[1]);
         sum_cu_ += log_norm_cu;
-        if (!area_trackers_.empty())
+        if (area_)
         {
-          // measured_step counts from 0. The area trackers count from 1.
-          const auto step = measured_step + 1;
-          // The cofactor map on the unit normal gives the area stretch in E^cu.
-          for (auto &tracker : area_trackers_)
-            tracker.push(log_abs_B_ + log_norm_cu, step);
-          if (step == prefix_)
-            for (std::size_t i = 0; i < area_trackers_.size(); ++i)
-              result_.area_gaps[i].prefix = area_trackers_[i].gap(step);
+          // The cofactor map on the unit normal gives the stretch in E^cu.
+          area_->push(log_abs_B_ + log_norm_cu);
+          if (measured_step + 1 == prefix_)
+            result_.area_prefix = area_->statistics();
         }
         if (measured_step < opt_.window_length)
         {
@@ -255,14 +388,22 @@ namespace henon_data
           }
         }
         if constexpr (Diagnostics)
+        {
+          for (auto &window : sv_windows_)
+            window.push(j);
           save_checkpoint(measured_step + 1);
+        }
       }
 
       void finish()
       {
         result_.lyapunov_exponents = exponents(opt_.n_steps);
-        for (std::size_t i = 0; i < area_trackers_.size(); ++i)
-          result_.area_gaps[i].final = area_trackers_[i].gap(opt_.n_steps);
+        if (area_)
+        {
+          result_.area_final = area_->statistics();
+          if constexpr (Diagnostics)
+            result_.diagnostics->area_rate_argmin = area_->argmin();
+        }
       }
 
     private:
@@ -293,7 +434,9 @@ namespace henon_data
         {
           // Until the angle pass ends, these fields hold minimum sines for separate intervals.
           const double min_sin = opt_.angles && step > 0 ? 1. : nan;
-          data.checkpoints.push_back({step, {nan, nan, nan}, min_sin, min_sin, nan, std::vector<std::int64_t>(area_trackers_.size())});
+          data.checkpoints.push_back(
+              {step, {nan, nan, nan}, min_sin, min_sin, nan, step == 0 && area_ ? area_->statistics() : area_statistics{}, {}});
+          data.checkpoints.back().sv_windows.resize(sv_windows_.size());
         }
         if (steps.front() == 0)
           ++next_checkpoint_;
@@ -306,8 +449,9 @@ namespace henon_data
           return;
         checkpoint.lyapunov_exponents = exponents(step);
         checkpoint.sv_gap_min = result_.sv_gap_min_final.value_or(std::numeric_limits<double>::quiet_NaN());
-        for (std::size_t i = 0; i < area_trackers_.size(); ++i)
-          checkpoint.area_gaps[i] = area_trackers_[i].gap(step);
+        if (area_)
+          checkpoint.area = area_->statistics();
+        std::ranges::transform(sv_windows_, checkpoint.sv_windows.begin(), &sv_window_tracker::statistics);
         ++next_checkpoint_;
       }
 
@@ -315,8 +459,12 @@ namespace henon_data
       const analysis_options &opt_;
       std::int64_t prefix_;
       double log_abs_B_;
-      std::vector<area_gap_tracker> area_trackers_;
+      std::optional<area_window_tracker> area_;
       std::optional<jacobian_product> product_;
+      struct no_sv_windows
+      {
+      };
+      [[no_unique_address]] std::conditional_t<Diagnostics, std::vector<sv_window_tracker>, no_sv_windows> sv_windows_;
       double sum_u_ = 0., sum_cu_ = 0.;
       std::size_t next_checkpoint_ = 0; // Index of the next checkpoint in the forward sweep.
     };

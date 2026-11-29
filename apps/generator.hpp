@@ -74,21 +74,23 @@ namespace henon_data
   inline std::shared_ptr<arrow::KeyValueMetadata> make_metadata(const config &cfg, const build_info &build)
   {
     const auto &label_settings = cfg.labels;
-    std::string margins = "[";
-    for (const auto [i, fraction] : label_settings.area_margin_fractions | std::views::enumerate)
+    std::string windows = "[";
+    for (const auto [i, length] : cfg.analysis.area_windows | std::views::enumerate)
     {
       if (i != 0)
-        margins += ", ";
-      std::format_to(std::back_inserter(margins), "{}", fraction);
+        windows += ',';
+      std::format_to(std::back_inserter(windows), "{}", length);
     }
-    margins += ']';
-    const auto ph_checks = std::format(R"({{"area_margins":{},"area_margin_decide":{},"area_drift_min":{},"beta2_fall_ratio":{},)"
-                                       R"("sv_gap_product_steps":{}}})",
-                                       margins, label_settings.area_margin_decide, label_settings.area_drift_min,
-                                       label_settings.beta2_fall_ratio, cfg.analysis.sv_gap_product_steps);
-    return arrow::key_value_metadata({"config_toml", "git_hash", "compiler", "build_type", "regime_names", "status_names", "ph_checks"},
-                                     {cfg.text, build.git_hash, build.compiler, build.build_type,
-                                      "0:escaped,1:regular,2:chaotic,3:pseudohyperbolic,4:hyperbolic", "0:success,1:escaped", ph_checks});
+    windows += ']';
+    const auto ph_checks =
+        std::format(R"({{"area_windows":{},"area_rate_window":{},"area_rate_min":{},"area_long_window":{},)"
+                    R"("area_keep_ratio":{},"beta2_fall_ratio":{},"sv_gap_product_steps":{}}})",
+                    windows, label_settings.area_rate_window, label_settings.area_rate_min, label_settings.area_long_window,
+                    label_settings.area_keep_ratio, label_settings.beta2_fall_ratio, cfg.analysis.sv_gap_product_steps);
+    return arrow::key_value_metadata(
+        {"config_toml", "git_hash", "compiler", "build_type", "regime_names", "status_names", "ph_checks", "area_screen_names"},
+        {cfg.text, build.git_hash, build.compiler, build.build_type, "0:escaped,1:regular,2:chaotic,3:pseudohyperbolic,4:hyperbolic",
+         "0:success,1:escaped", ph_checks, "0:clear,1:unresolved,2:long_contraction"});
   }
 
   struct run_summary

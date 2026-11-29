@@ -134,10 +134,10 @@ namespace henon_data
     check_keys(grid, "grid", {"x", "y", "attempts", "delta"});
     const auto &analysis_table = table_at(root, "analysis");
     check_keys(analysis_table, "analysis", {"n_transient", "n_relax", "n_steps", "segment", "angles", "histogram_bins", "window_length"},
-               {"sv_gap_product_steps"});
+               {"area_windows", "sv_gap_product_steps"});
     const auto &labels = table_at(root, "labels");
     check_keys(labels, "labels", {"le_zero", "beta_min", "confirm_steps"},
-               {"area_margins", "area_margin_decide", "area_drift_min", "beta2_fall_ratio"});
+               {"area_rate_window", "area_rate_min", "area_long_window", "area_keep_ratio", "beta2_fall_ratio"});
     const auto &output = table_at(root, "output");
     check_keys(output, "output", {"directory", "chunk_pixels"});
 
@@ -152,7 +152,7 @@ namespace henon_data
     c.B = value<double>(map, "B", "map");
     const double abs_B = std::abs(c.B);
     // The lower bound limits the scale of the inverse-transpose product.
-    // The PH rules and area margins assume volume contraction. Since det J = B, this needs abs(B) < 1.
+    // The PH rules assume volume contraction. Since det J = B, this needs abs(B) < 1.
     // The upper bound also limits the coefficients in the escape bounds.
     if (!std::isfinite(c.B) || abs_B < 1e-6 || abs_B >= 1.)
       throw std::runtime_error("map.B must be finite with 1e-6 <= abs(B) < 1");
@@ -191,6 +191,17 @@ namespace henon_data
       throw std::runtime_error("analysis.histogram_bins must fit a nonnegative size_t");
     a.histogram_bins = static_cast<std::size_t>(bins);
     a.window_length = value<std::int64_t>(analysis_table, "window_length", "analysis");
+    if (const auto *node = analysis_table.get("area_windows"))
+    {
+      const auto *windows = node->as_array();
+      if (!windows || windows->empty() || !windows->is_homogeneous(toml::node_type::integer))
+        throw std::runtime_error("analysis.area_windows must be a nonempty array of integers");
+      a.area_windows.reserve(windows->size());
+      for (const auto &entry : *windows)
+        a.area_windows.push_back(*entry.value<std::int64_t>());
+    }
+    else
+      a.area_windows = {250, 500, 1000, 2000};
     if (analysis_table.contains("sv_gap_product_steps"))
       a.sv_gap_product_steps = value<std::int64_t>(analysis_table, "sv_gap_product_steps", "analysis");
     if (const auto message = validate(a); !message.empty())
@@ -205,31 +216,23 @@ namespace henon_data
     c.labels.confirm_steps = value<std::int64_t>(labels, "confirm_steps", "labels");
     if (c.labels.confirm_steps != 0 && c.labels.confirm_steps < a.n_steps)
       throw std::runtime_error("labels.confirm_steps must be 0 or >= analysis.n_steps");
-    if (const auto *node = labels.get("area_margins"))
-    {
-      const auto *margins = node->as_array();
-      if (!margins || margins->empty())
-        throw std::runtime_error("labels.area_margins must be a nonempty array");
-      c.labels.area_margin_fractions.clear();
-      for (const auto &entry : *margins)
-      {
-        const auto fraction = entry.value<double>();
-        if ((!entry.is_integer() && !entry.is_floating_point()) || !fraction || !std::isfinite(*fraction) || *fraction < 0. ||
-            (!c.labels.area_margin_fractions.empty() && *fraction <= c.labels.area_margin_fractions.back()))
-          throw std::runtime_error("labels.area_margins must be finite, nonnegative, and strictly increasing");
-        c.labels.area_margin_fractions.push_back(*fraction);
-      }
-    }
-    if (labels.contains("area_margin_decide"))
-      c.labels.area_margin_decide = value<double>(labels, "area_margin_decide", "labels");
-    if (std::ranges::find(c.labels.area_margin_fractions, c.labels.area_margin_decide) == c.labels.area_margin_fractions.end())
-      throw std::runtime_error("labels.area_margin_decide must match an entry in labels.area_margins");
-    if (c.labels.confirm_steps <= a.n_steps && c.labels.area_margin_decide != 0.)
-      throw std::runtime_error("labels.area_margin_decide must be 0 when confirmation is off");
-    if (labels.contains("area_drift_min"))
-      c.labels.area_drift_min = value<std::int64_t>(labels, "area_drift_min", "labels");
-    if (c.labels.area_drift_min < 1)
-      throw std::runtime_error("labels.area_drift_min must be >= 1");
+    auto &l = c.labels;
+    if (labels.contains("area_rate_window"))
+      l.area_rate_window = value<std::int64_t>(labels, "area_rate_window", "labels");
+    if (std::ranges::find(a.area_windows, l.area_rate_window) == a.area_windows.end())
+      throw std::runtime_error("labels.area_rate_window must match an entry in analysis.area_windows");
+    if (labels.contains("area_long_window"))
+      l.area_long_window = value<std::int64_t>(labels, "area_long_window", "labels");
+    if (std::ranges::find(a.area_windows, l.area_long_window) == a.area_windows.end())
+      throw std::runtime_error("labels.area_long_window must match an entry in analysis.area_windows");
+    if (labels.contains("area_rate_min"))
+      l.area_rate_min = value<double>(labels, "area_rate_min", "labels");
+    if (!std::isfinite(l.area_rate_min) || l.area_rate_min < 0.)
+      throw std::runtime_error("labels.area_rate_min must be finite and nonnegative");
+    if (labels.contains("area_keep_ratio"))
+      l.area_keep_ratio = value<double>(labels, "area_keep_ratio", "labels");
+    if (!(0. < l.area_keep_ratio && l.area_keep_ratio <= 1.))
+      throw std::runtime_error("labels.area_keep_ratio must be in (0, 1]");
     if (labels.contains("beta2_fall_ratio"))
       c.labels.beta2_fall_ratio = value<double>(labels, "beta2_fall_ratio", "labels");
     if (!(0. < c.labels.beta2_fall_ratio && c.labels.beta2_fall_ratio <= 1.))

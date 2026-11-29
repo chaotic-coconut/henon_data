@@ -8,7 +8,7 @@ The generator combines the angle with LE2 - LE3 > `le_zero`, as in the twins pap
 (Chaos 2022). The optional singular-value gap tests rate separation directly.
 
 A positive average LE1 + LE2 can coexist with area-contracting periodic orbits.
-The area record gaps check for sustained area expansion. The angle prefix checks if
+The area windows screen for sustained area expansion. The angle prefix checks if
 the minimum still falls. These checks use finite orbit samples.
 
 ## Time convention
@@ -31,78 +31,47 @@ A(k) = A(k-1) + a_k
 
 The forward sweep also uses the normalization factor of n_cu to compute LE3.
 
-## 2. Record gaps
+## 2. Area windows and drawdown
 
-Let eps be an absolute margin, with eps >= 0. Set A_eps(k) = A(k) - eps * k.
-The initial record is at step 0. A later step is a record if A_eps(k) exceeds
-A_eps at every earlier step. A tie leaves the record unchanged.
+For each length L in `analysis.area_windows`, the gain of the window ending at
+step k is G_L(k) = A(k) - A(k - L). Use every k from L to N, so the windows overlap.
+The analysis stores the minimum G_L(k) / L and the count of gains <= 0 at
+N = P and N = n. Drawdown is the largest drop below the running maximum of A(k)
+through N, including A(0) = 0. Drawdown does not affect the label.
 
-G_eps(N) is the larger of the longest completed gap and the open gap from the last
-record to step N. The analysis stores G_eps(P) and G_eps(n).
+On a compact invariant set with a continuous E^cu, the minimum L-step area rate
+over the whole set tends to the smallest mean area rate over invariant measures.
+Uniform area expansion holds exactly when that mean is positive.
+See [Jenkinson, Ergodic optimization in dynamical systems](https://doi.org/10.1017/etds.2017.142),
+applied to the negative log-area increment. The sampled minima only screen the
+measured orbit. A finite orbit can miss a strongly unstable contracting saddle.
 
-```text
-d = 0
-last_record = 0
-longest = 0
-for k = 1 through n:
-    d = d + (a_k - eps)
-    if d > 0:
-        longest = max(longest, k - last_record)
-        d = 0
-        last_record = k
-    G_eps(k) = max(longest, k - last_record)
-```
-
-The distance d starts again at each record. This confines the accumulation of rounding
-error to one gap. Rounding in a full-run sum can change whether a near tie sets a record.
-
-## 3. Margins
-
-`labels.area_margins` gives the fractions f_m. The defaults are 0, 0.125, and 0.25.
-The pilot area rate a_bar is LE1 + LE2 from the first analysis in `label_orbit()`.
-The confirmation uses the same start, so a_bar measures the first part of its orbit.
-
-For a positive pilot area rate, eps_m = f_m * a_bar. The output stores eps_m in
-`area_eps_{m}`. With no confirmation, only a configured zero fraction has a gap and
-margin. With a nonpositive pilot area rate, entries for positive fractions stay null.
-
-`henon_point` can compute the positive margins at other requested lengths beyond the
-pilot. With stored angles on, it replays the pilot at H when confirmation is on.
-It also replays the pilot for longer requests if a positive fraction is configured.
-A replay that qualifies for confirmation supplies the pilot area rate.
-
-## 4. Angle prefix
+## 3. Angle prefix
 
 `min_beta2_prefix` is the minimum beta2 at x_0 through x_(P-1).
 `min_beta2` uses x_0 through x_(n-1). `clear_unresolved_angles` clears both if LE2 - LE3 <= `le_zero`.
 
-## 5. Flags
+## 4. Label checks
 
-The label horizon H is `confirm_steps` if it exceeds the configured `n_steps`.
-Otherwise H is the configured `n_steps`. The run checks the flags when it decides
-the label at H and passes the PH rule. It assigns regime 3 if both flags are false.
-A true or null flag gives regime 2. The output keeps the flags in both cases.
+The label horizon H is the larger of the configured `n_steps` and `confirm_steps`.
+Only a run that decides the label at H and passes the PH rule sets the checks.
+Regime 3 requires a clear area screen and `beta2_unresolved = false`. A failed or
+missing check gives regime 2.
 
 - `beta2_unresolved` is true if sin(min_beta2) < `beta2_fall_ratio` * sin(min_beta2_prefix).
   The default ratio is 0.8. If either angle is missing, the flag is null.
-- `area_drift` is true if G_eps(n) - G_eps(P) >= `area_drift_min`. Use the fraction
-  `area_margin_decide`, which defaults to 0.25. A drift of one or two steps can come
-  from period-two variation, so `area_drift_min` defaults to three steps.
-  If the margin entry is missing, the flag is null.
-  Without confirmation, only the zero margin is available, so `area_margin_decide` must be zero.
+- `area_screen` is `long_contraction` (2) if any completed `area_long_window`
+  has nonpositive gain at n. Otherwise it is `clear` (0) if the final minimum
+  rate at `area_rate_window` is at least `area_rate_min` and the final minimum
+  at `area_long_window` is at least `area_keep_ratio` times its prefix minimum.
+  It is `unresolved` (1) otherwise.
 
-A point request gets flags only at H, and only if the generator would run H for that pixel.
-Other point requests report the rule result with null flags.
-With confirmation on, the pilot must qualify for confirmation with its stored angle setting.
-With confirmation off, the stored config must have angles on. The point tool forces angles
-on for diagnostics. Those diagnostics cannot change the stored run's eligibility.
+A point request gets the checks only at H and only if the generator would run H
+for that pixel with its stored angle setting. At the confirmation horizon,
+`henon_point` replays the pilot to test eligibility. Other requests report the
+rule result with null checks. The point tool enables angles for diagnostics.
 
-The flag thresholds are calibrated for H = 1e7 with a prefix of 1e6. Shorter horizons demote real PH pixels.
-
-Regime 3 in the generator output means all checks passed.
-Rows with regime 2 and flags that are not both null passed the PH rule but failed a check.
-
-## 6. Singular-value gap
+## 5. Singular-value gap
 
 Set L to `analysis.sv_gap_product_steps`. The default 0 disables the check.
 A positive L must be at least two steps and must fit in the prefix.
@@ -151,3 +120,16 @@ A minimum near zero shows a product with no separation of s2 and s3.
 
 `sv_gap_min_prefix` is the minimum delta over complete products that end by P.
 `sv_gap_min_final` is the minimum over complete products that end by n.
+
+## 6. Singular-value windows in henon_point
+
+For each area window length L, start a Jacobian product after 0, d, 2d, ...
+measured steps, with d = max(1, floor(L / 8)). A product enters the checkpoint
+minima only after all L factors have arrived. The tool records the minima of
+ln(s1 s2) / L = ln abs(B) - (ln s3) / L and ln(s2 / s3) / L. Both are NaN
+before the first window finishes.
+
+On each product, ln(s1 s2) is the largest log-area gain over all planes. It
+bounds G_L for E^cu on that window. The subset of sampled products therefore
+has a minimum at least as large as the minimum over all E^cu windows of length L.
+The generator computes only the configured aligned gap products.

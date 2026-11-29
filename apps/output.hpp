@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -75,19 +76,14 @@ namespace henon_data::output_detail
     }
 
     template <class Builder, class Values>
-    void list_column(const std::string &name, const Values &values, bool present = true)
+    void list_column(const std::string &name, const Values &values)
     {
       const auto items = std::make_shared<Builder>();
       arrow::ListBuilder builder(arrow::default_memory_pool(), items);
-      if (present)
-      {
-        check(builder.Append());
-        check(items->Reserve(static_cast<std::int64_t>(std::ranges::size(values))));
-        for (const auto value : values)
-          items->UnsafeAppend(value);
-      }
-      else
-        check(builder.AppendNull());
+      check(builder.Append());
+      check(items->Builder::Resize(static_cast<std::int64_t>(std::ranges::size(values))));
+      for (const auto value : values)
+        items->UnsafeAppend(value);
       add(name, unwrap(builder.Finish()));
     }
 
@@ -157,18 +153,40 @@ namespace henon_data::output_detail
       }
     }
     b.column<arrow::DoubleBuilder>("min_beta2_prefix", [](const auto &r) { return r.labelled.result.min_beta2_prefix; });
-    for (std::size_t m = 0; m < cfg.labels.area_margin_fractions.size(); ++m)
+    for (const auto &[suffix, member] : {std::pair{"prefix", &analysis::area_prefix}, std::pair{"final", &analysis::area_final}})
     {
-      const auto area = [m](const task_result &r) { return r.labelled.area_checks[m]; };
-      b.column<arrow::DoubleBuilder>(std::format("area_eps_{}", m),
-                                     [area](const auto &r) { return area(r).transform([](const auto &a) { return a.margin; }); });
-      b.column<arrow::Int64Builder>(std::format("area_gap_prefix_{}", m),
-                                    [area](const auto &r) { return area(r).transform([](const auto &a) { return a.gap.prefix; }); });
-      b.column<arrow::Int64Builder>(std::format("area_gap_final_{}", m),
-                                    [area](const auto &r) { return area(r).transform([](const auto &a) { return a.gap.final; }); });
+      for (const auto [i, length] : cfg.analysis.area_windows | std::views::enumerate)
+      {
+        b.column<arrow::DoubleBuilder>(std::format("area_rate_min_{}_{}", suffix, length),
+                                       [member, i](const auto &r) -> std::optional<double>
+                                       {
+                                         const auto &a = r.labelled.result;
+                                         if (a.orbit_status == status::escaped)
+                                           return std::nullopt;
+                                         const auto rate = (a.*member).windows[i].min_rate;
+                                         return std::isnan(rate) ? std::nullopt : std::optional{rate};
+                                       });
+        b.column<arrow::Int64Builder>(std::format("area_nonpos_{}_{}", suffix, length),
+                                      [member, i](const auto &r) -> std::optional<std::int64_t>
+                                      {
+                                        const auto &a = r.labelled.result;
+                                        if (a.orbit_status == status::escaped)
+                                          return std::nullopt;
+                                        return (a.*member).windows[i].nonpositive;
+                                      });
+      }
+      b.column<arrow::DoubleBuilder>(std::format("area_drawdown_{}", suffix),
+                                     [member](const auto &r) -> std::optional<double>
+                                     {
+                                       const auto &a = r.labelled.result;
+                                       if (a.orbit_status == status::escaped)
+                                         return std::nullopt;
+                                       return (a.*member).drawdown;
+                                     });
     }
     b.column<arrow::BooleanBuilder>("beta2_unresolved", [](const auto &r) { return r.labelled.beta2_unresolved; });
-    b.column<arrow::BooleanBuilder>("area_drift", [](const auto &r) { return r.labelled.area_drift; });
+    b.column<arrow::UInt8Builder>("area_screen",
+                                  [](const auto &r) { return r.labelled.area_screen.transform(std::to_underlying<area_screen>); });
     b.column<arrow::DoubleBuilder>("sv_gap_min_prefix", [](const auto &r) { return r.labelled.result.sv_gap_min_prefix; });
     b.column<arrow::DoubleBuilder>("sv_gap_min_final", [](const auto &r) { return r.labelled.result.sv_gap_min_final; });
     return b.finish(metadata);
@@ -195,7 +213,7 @@ namespace henon_data::output_detail
     return b.finish(metadata);
   }
 
-  inline std::shared_ptr<arrow::RecordBatch> diagnostics_batch(const task_result &row,
+  inline std::shared_ptr<arrow::RecordBatch> diagnostics_batch(const config &cfg, const task_result &row,
                                                                const std::shared_ptr<arrow::KeyValueMetadata> &metadata)
   {
     batch_builder b;
@@ -219,14 +237,25 @@ namespace henon_data::output_detail
                                         data.checkpoints | std::views::transform(&diagnostic_checkpoint::min_beta2));
     b.list_column<arrow::DoubleBuilder>("checkpoint_sv_gap_min",
                                         data.checkpoints | std::views::transform(&diagnostic_checkpoint::sv_gap_min));
-    std::size_t measured_margin = 0;
-    for (const auto [slot, check] : row.labelled.area_checks | std::views::enumerate)
+    for (const auto [i, length] : cfg.analysis.area_windows | std::views::enumerate)
     {
-      const auto gaps = data.checkpoints | std::views::transform([measured_margin](const auto &p) { return p.area_gaps[measured_margin]; });
-      b.list_column<arrow::Int64Builder>(std::format("checkpoint_area_gap_{}", slot), gaps, check.has_value());
-      if (check)
-        ++measured_margin;
+      b.list_column<arrow::DoubleBuilder>(std::format("checkpoint_area_rate_min_{}", length),
+                                          data.checkpoints |
+                                              std::views::transform([i](const auto &p) { return p.area.windows[i].min_rate; }));
+      b.list_column<arrow::Int64Builder>(std::format("checkpoint_area_nonpos_{}", length),
+                                         data.checkpoints |
+                                             std::views::transform([i](const auto &p) { return p.area.windows[i].nonpositive; }));
+      b.column<arrow::Int64Builder>(std::format("area_rate_argmin_{}", length), [&data, i](const auto &) -> std::optional<std::int64_t>
+                                    { return data.area_rate_argmin.empty() ? std::nullopt : data.area_rate_argmin[i]; });
+      b.list_column<arrow::DoubleBuilder>(std::format("checkpoint_sv_area_rate_min_{}", length),
+                                          data.checkpoints |
+                                              std::views::transform([i](const auto &p) { return p.sv_windows[i].min_area_rate; }));
+      b.list_column<arrow::DoubleBuilder>(std::format("checkpoint_sv_gap_rate_min_{}", length),
+                                          data.checkpoints |
+                                              std::views::transform([i](const auto &p) { return p.sv_windows[i].min_gap_rate; }));
     }
+    b.list_column<arrow::DoubleBuilder>("checkpoint_area_drawdown",
+                                        data.checkpoints | std::views::transform([](const auto &p) { return p.area.drawdown; }));
     return b.finish(metadata);
   }
 

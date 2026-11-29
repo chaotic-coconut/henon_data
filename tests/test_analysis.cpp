@@ -170,6 +170,7 @@ TEST_CASE("Analysis respects twins symmetry exactly", "[analysis][theory]")
     auto opt = options(100000);
     opt.n_transient = 100000;
     opt.n_relax = 10000;
+    opt.area_windows = {250, 500, 1000, 2000};
     label_options label_settings;
     label_settings.confirm_steps = 1000000;
     const auto a = label_orbit(m, s, opt, label_settings);
@@ -178,24 +179,16 @@ TEST_CASE("Analysis respects twins symmetry exactly", "[analysis][theory]")
     REQUIRE(b.label == a.label);
     REQUIRE(a.n_steps == label_settings.confirm_steps);
     REQUIRE(b.n_steps == a.n_steps);
-    REQUIRE(a.area_checks.size() == label_settings.area_margin_fractions.size());
-    REQUIRE(b.area_checks.size() == a.area_checks.size());
+    CHECK(a.result.area_prefix == b.result.area_prefix);
+    CHECK(a.result.area_final == b.result.area_final);
     const auto bits = [](double x) { return std::bit_cast<std::uint64_t>(x); };
-    for (std::size_t i = 0; i < a.area_checks.size(); ++i)
-    {
-      CAPTURE(i);
-      REQUIRE(a.area_checks[i].has_value());
-      REQUIRE(b.area_checks[i].has_value());
-      CHECK(bits(a.area_checks[i]->margin) == bits(b.area_checks[i]->margin));
-      CHECK(a.area_checks[i]->gap == b.area_checks[i]->gap);
-    }
     REQUIRE(a.result.min_beta2_prefix.has_value());
     REQUIRE(b.result.min_beta2_prefix.has_value());
     CHECK(bits(*a.result.min_beta2_prefix) == bits(*b.result.min_beta2_prefix));
     REQUIRE(a.beta2_unresolved.has_value());
-    REQUIRE(a.area_drift.has_value());
+    REQUIRE(a.area_screen.has_value());
     CHECK(a.beta2_unresolved == b.beta2_unresolved);
-    CHECK(a.area_drift == b.area_drift);
+    CHECK(a.area_screen == b.area_screen);
   }
 }
 
@@ -444,60 +437,7 @@ TEST_CASE("Analysis without angles keeps the same exponents", "[analysis]")
   REQUIRE(classify(without, {}) == regime::chaotic);
 }
 
-TEST_CASE("Area record gaps count strict records and the open gap", "[analysis][area-gaps]")
-{
-  constexpr std::array increments{1., -3., 1., 1., 1., 1., -1., 2.};
-  analysis_detail::area_gap_tracker zero(0.), margin(0.5), tie(0.25);
-  for (std::int64_t k = 1; k <= std::ssize(increments); ++k)
-  {
-    zero.push(increments[k - 1], k);
-    margin.push(increments[k - 1], k);
-    tie.push(0.25, k);
-    REQUIRE(tie.gap(k) == k);
-    if (k == 4)
-      REQUIRE(zero.gap(k) == 3);
-  }
-  REQUIRE(zero.gap(8) == 5);
-  REQUIRE(margin.gap(8) == 7);
-
-  // Each tiny increment makes a record, even though 1.0 + 0x1p-54 rounds to 1.0.
-  analysis_detail::area_gap_tracker tiny(0.);
-  tiny.push(1.0, 1);
-  tiny.push(0x1p-54, 2);
-  tiny.push(0x1p-54, 3);
-  REQUIRE(tiny.gap(3) == 1);
-}
-
-TEST_CASE("Analysis reproduces reference area record gaps", "[analysis][area-gaps]")
-{
-  auto opt = options(100000);
-  opt.n_transient = 100000;
-  opt.n_relax = 10000;
-  SECTION("B = 0.5")
-  {
-    opt.area_margins = {0.0};
-    const auto a = analyze(quadratic(0.1912, 0.8008, 0.5), {0.613, 0.614, 0.612}, opt);
-    REQUIRE(a.orbit_status == status::success);
-    REQUIRE(a.area_gaps.size() == 1);
-    CHECK(a.area_gaps.front().prefix == 139);
-    CHECK(a.area_gaps.front().final == 193);
-  }
-  SECTION("B = 0.7")
-  {
-    const auto m = quadratic(-0.02, 0.85, 0.7);
-    constexpr vec3 s{0.511, 0.512, 0.510};
-    opt.area_margins = {0.0, 0.003};
-    const auto a = analyze(m, s, opt);
-    REQUIRE(a.orbit_status == status::success);
-    REQUIRE(a.area_gaps.size() == 2);
-    CHECK(a.area_gaps[0].prefix == 86);
-    CHECK(a.area_gaps[0].final == 86);
-    CHECK(a.area_gaps[1].prefix == 88);
-    CHECK(a.area_gaps[1].final == 90);
-  }
-}
-
-TEST_CASE("Area gaps preserve analysis bits and respect segment boundaries", "[analysis][area-gaps]")
+TEST_CASE("Area windows preserve analysis bits and respect segment boundaries", "[analysis][area-windows]")
 {
   SECTION("existing fields and overlapping segments")
   {
@@ -508,12 +448,13 @@ TEST_CASE("Area gaps preserve analysis bits and respect segment boundaries", "[a
     opt.segment = 1000000;
     opt.histogram_bins = 64;
     opt.window_length = 4096;
-    REQUIRE(opt.area_margins.empty());
+    opt.diagnostics = true;
+    opt.sv_gap_product_steps = 50;
     const auto off = analyze(m, s, opt);
-    opt.area_margins = {0., 0.003};
+    opt.area_windows = {250, 500, 1000, 2000};
     const auto on = analyze(m, s, opt);
-    REQUIRE(off.area_gaps.empty());
-    REQUIRE(on.area_gaps.size() == opt.area_margins.size());
+    REQUIRE(off.area_final.windows.empty());
+    REQUIRE(on.area_final.windows.size() == opt.area_windows.size());
     const auto double_bits = [](double x) { return std::bit_cast<std::uint64_t>(x); };
     const auto float_bits = [](float x) { return std::bit_cast<std::uint32_t>(x); };
     const auto check_histograms = [&](const std::optional<log_histogram> &a, const std::optional<log_histogram> &b)
@@ -541,36 +482,51 @@ TEST_CASE("Area gaps preserve analysis bits and respect segment boundaries", "[a
       check_histograms(a.beta2_histogram, b.beta2_histogram);
     };
     check_bits(off, on);
-
-    opt.sv_gap_product_steps = 50;
-    const auto with_sv = analyze(m, s, opt);
-    check_bits(on, with_sv);
-    REQUIRE(on.area_gaps == with_sv.area_gaps);
-    REQUIRE_FALSE(on.sv_gap_min_prefix.has_value());
-    REQUIRE_FALSE(on.sv_gap_min_final.has_value());
-    REQUIRE(with_sv.sv_gap_min_prefix.has_value());
-    REQUIRE(with_sv.sv_gap_min_final.has_value());
-
-    // Check segment boundaries before the prefix and inside a Jacobian product.
-    for (const auto segment : {7000, 7001})
+    REQUIRE(off.sv_gap_min_prefix == on.sv_gap_min_prefix);
+    REQUIRE(off.sv_gap_min_final == on.sv_gap_min_final);
+    const auto &d0 = *off.diagnostics;
+    const auto &d1 = *on.diagnostics;
+    REQUIRE(std::ranges::equal(d0.area_increment, d1.area_increment, {}, float_bits, float_bits));
+    REQUIRE(std::ranges::equal(d0.stretch_u, d1.stretch_u, {}, float_bits, float_bits));
+    REQUIRE(std::ranges::equal(d0.sin_beta1, d1.sin_beta1, {}, float_bits, float_bits));
+    REQUIRE(std::ranges::equal(d0.sin_beta2, d1.sin_beta2, {}, float_bits, float_bits));
+    REQUIRE(std::ranges::equal(d0.sv_gap_blocks, d1.sv_gap_blocks, {}, double_bits, double_bits));
+    REQUIRE(d0.checkpoints.size() == d1.checkpoints.size());
+    for (std::size_t i = 0; i < d0.checkpoints.size(); ++i)
     {
-      CAPTURE(segment);
+      const auto &c0 = d0.checkpoints[i];
+      const auto &c1 = d1.checkpoints[i];
+      CHECK(c0.steps == c1.steps);
+      CHECK(std::ranges::equal(c0.lyapunov_exponents, c1.lyapunov_exponents, {}, double_bits, double_bits));
+      CHECK(double_bits(c0.min_beta1) == double_bits(c1.min_beta1));
+      CHECK(double_bits(c0.min_beta2) == double_bits(c1.min_beta2));
+      CHECK(double_bits(c0.sv_gap_min) == double_bits(c1.sv_gap_min));
+    }
+
+    for (const auto &[angles, segment] : {std::pair{true, 30001}, std::pair{false, 1000000}})
+    {
+      CAPTURE(angles, segment);
+      opt.angles = angles;
+      opt.histogram_bins = 0;
       opt.segment = segment;
       const auto split = analyze(m, s, opt);
       REQUIRE(split.orbit_status == status::success);
-      REQUIRE(split.area_gaps == on.area_gaps);
-      REQUIRE(split.sv_gap_min_prefix == with_sv.sv_gap_min_prefix);
-      REQUIRE(split.sv_gap_min_final == with_sv.sv_gap_min_final);
+      REQUIRE(split.area_prefix == on.area_prefix);
+      REQUIRE(split.area_final == on.area_final);
+      REQUIRE(split.diagnostics->area_rate_argmin == d1.area_rate_argmin);
+      REQUIRE(split.sv_gap_min_prefix == on.sv_gap_min_prefix);
+      REQUIRE(split.sv_gap_min_final == on.sv_gap_min_final);
     }
   }
-  SECTION("prefix with no records")
+  SECTION("prefix ends at exactly the first complete window")
   {
-    // At the origin this map has ||J^-T|| = 1/B, so no area increment can make a record.
-    auto opt = options(19);
-    opt.area_margins = {0.0};
+    auto opt = options(30);
+    opt.area_windows = {3};
     const auto a = analyze(quadratic(0., 0., 0.125), {}, opt);
     REQUIRE(a.orbit_status == status::success);
-    REQUIRE(a.area_gaps == std::vector{area_gap{1, 19}});
+    REQUIRE(a.area_prefix.windows[0].min_rate < 0.);
+    REQUIRE(a.area_prefix.windows[0].nonpositive == 1);
+    REQUIRE(a.area_final.windows[0].nonpositive == 28);
   }
 }
 
@@ -612,7 +568,7 @@ TEST_CASE("Diagnostics checkpoints agree with the prefix, full run and separate 
   auto opt = options(27180);
   opt.segment = 7000;
   opt.window_length = 5000;
-  opt.area_margins = {0., 0.002};
+  opt.area_windows = {250, 500};
   opt.sv_gap_product_steps = 30;
   opt.diagnostics = true;
   const auto full = analyze(m, s, opt);
@@ -634,11 +590,8 @@ TEST_CASE("Diagnostics checkpoints agree with the prefix, full run and separate 
   CHECK(bits(final.sv_gap_min) == bits(*full.sv_gap_min_final));
   CHECK(bits(prefix.min_beta2) == bits(*full.min_beta2_prefix));
   CHECK(bits(prefix.sv_gap_min) == bits(*full.sv_gap_min_prefix));
-  for (std::size_t k = 0; k < opt.area_margins.size(); ++k)
-  {
-    CHECK(prefix.area_gaps[k] == full.area_gaps[k].prefix);
-    CHECK(final.area_gaps[k] == full.area_gaps[k].final);
-  }
+  CHECK(prefix.area == full.area_prefix);
+  CHECK(final.area == full.area_final);
 
   for (const auto &checkpoint : data.checkpoints)
   {
@@ -655,8 +608,7 @@ TEST_CASE("Diagnostics checkpoints agree with the prefix, full run and separate 
     CHECK_THAT(checkpoint.min_beta2, Catch::Matchers::WithinRel(*shorter.min_beta2, 1e-12));
     REQUIRE(shorter.sv_gap_min_final.has_value());
     CHECK(bits(checkpoint.sv_gap_min) == bits(*shorter.sv_gap_min_final));
-    for (std::size_t k = 0; k < opt.area_margins.size(); ++k)
-      CHECK(checkpoint.area_gaps[k] == shorter.area_gaps[k].final);
+    CHECK(checkpoint.area == shorter.area_final);
   }
 
   REQUIRE(data.area_increment.size() == static_cast<std::size_t>(opt.window_length));
@@ -729,7 +681,6 @@ TEST_CASE("Diagnostics handle an empty prefix and disabled angle and product che
 {
   auto opt = options(9);
   opt.window_length = opt.n_steps;
-  opt.area_margins = {0.};
   opt.diagnostics = true;
   opt.angles = false;
   const auto a = analyze(reference_maps[0], sv_gap_start, opt);
@@ -742,7 +693,7 @@ TEST_CASE("Diagnostics handle an empty prefix and disabled angle and product che
   REQUIRE(data.checkpoints.size() == 2);
   CHECK(data.checkpoints.front().steps == 0);
   CHECK(std::isnan(data.checkpoints.front().lyapunov_exponents[0]));
-  CHECK(data.checkpoints.front().area_gaps == std::vector<std::int64_t>{0});
+  CHECK(data.checkpoints.front().area.windows.empty());
   CHECK(data.checkpoints.back().steps == opt.n_steps);
   for (const auto &checkpoint : data.checkpoints)
   {
@@ -799,7 +750,7 @@ TEST_CASE("Escaped analysis returns NaNs and no partial results", "[analysis]")
   auto opt = options();
   opt.window_length = 4096;
   opt.histogram_bins = 1000;
-  opt.area_margins = {0.0};
+  opt.area_windows = {250, 500};
   const auto a = analyze(reference_maps[0], {5., 5., 5.}, opt);
   REQUIRE(a.orbit_status == status::escaped);
   for (const auto le : a.lyapunov_exponents)
@@ -810,7 +761,8 @@ TEST_CASE("Escaped analysis returns NaNs and no partial results", "[analysis]")
   REQUIRE_FALSE(a.beta1_histogram.has_value());
   REQUIRE_FALSE(a.beta2_histogram.has_value());
   REQUIRE(a.window.empty());
-  REQUIRE(a.area_gaps.empty());
+  REQUIRE(a.area_prefix.windows.empty());
+  REQUIRE(a.area_final.windows.empty());
   REQUIRE(classify(a, {}) == regime::escaped);
 }
 
@@ -1077,7 +1029,7 @@ TEST_CASE("Confirmation rejects a provisional pseudohyperbolic Fig 9 orbit", "[a
   INFO(std::setprecision(17) << "confirmed beta2=" << *confirmed.result.min_beta2);
   REQUIRE(confirmed.label == regime::chaotic);
   REQUIRE_FALSE(confirmed.beta2_unresolved.has_value());
-  REQUIRE_FALSE(confirmed.area_drift.has_value());
+  REQUIRE_FALSE(confirmed.area_screen.has_value());
 }
 
 TEST_CASE("Confirmation preserves both reference pseudohyperbolic labels", "[analysis][slow]")
@@ -1085,8 +1037,9 @@ TEST_CASE("Confirmation preserves both reference pseudohyperbolic labels", "[ana
   for (std::uint64_t system = 0; system < reference_maps.size(); ++system)
   {
     CAPTURE(system);
-    const auto confirmed =
-        label_orbit(reference_maps[system], reference_start(static_cast<map_family>(system), 0), analysis_options{}, label_options{});
+    analysis_options opt;
+    opt.area_windows = {250, 500, 1000, 2000};
+    const auto confirmed = label_orbit(reference_maps[system], reference_start(static_cast<map_family>(system), 0), opt, {});
     require_success(confirmed.result);
     INFO(std::setprecision(17) << "confirmed beta2=" << *confirmed.result.min_beta2);
     REQUIRE(confirmed.label == regime::pseudohyperbolic);
@@ -1097,17 +1050,17 @@ TEST_CASE("Disabling confirmation preserves the initial analysis exactly", "[ana
 {
   const auto &m = reference_maps[0];
   const auto s = reference_start(map_family::quadratic, 0);
-  const auto opt = options(100000);
+  auto opt = options(100000);
+  opt.area_windows = {250, 500, 1000, 2000};
   label_options label_settings;
   label_settings.confirm_steps = 0;
-  label_settings.area_margin_decide = 0.;
   const auto a = analyze(m, s, opt);
   const auto labelled = label_orbit(m, s, opt, label_settings);
   require_success(a);
   require_success(labelled.result);
   REQUIRE(labelled.label == classify(a, label_settings));
   CHECK(labelled.beta2_unresolved == false);
-  CHECK(labelled.area_drift == false);
+  CHECK(labelled.area_screen == area_screen::clear);
   REQUIRE(labelled.result.lyapunov_exponents == a.lyapunov_exponents);
   REQUIRE(labelled.result.min_beta1 == a.min_beta1);
   REQUIRE(labelled.result.min_beta2 == a.min_beta2);
@@ -1117,25 +1070,24 @@ TEST_CASE("A missing uniformity check makes the final label chaotic", "[analysis
 {
   label_options label_settings;
   label_settings.confirm_steps = 0;
-  SECTION("missing area margin")
+  SECTION("area windows disabled")
   {
     const auto m = reference_maps[0];
     const auto s = reference_start(map_family::quadratic, 0);
     const auto labelled = label_orbit(m, s, options(), label_settings);
     REQUIRE(classify(labelled.result, label_settings) == regime::pseudohyperbolic);
     CHECK(labelled.beta2_unresolved == false);
-    CHECK_FALSE(labelled.area_drift.has_value());
+    CHECK(labelled.area_screen == area_screen::unresolved);
     CHECK(labelled.label == regime::chaotic);
   }
   SECTION("missing angle prefix")
   {
     // The fixed point has multipliers 2, 0.75 and 0.5. Nine steps give an empty prefix.
     const auto m = cubic(3.25, -2.875, 0.75);
-    label_settings.area_margin_decide = 0.;
     const auto labelled = label_orbit(m, {}, options(9), label_settings);
     REQUIRE(classify(labelled.result, label_settings) == regime::pseudohyperbolic);
     CHECK_FALSE(labelled.beta2_unresolved.has_value());
-    CHECK(labelled.area_drift == false);
+    CHECK(labelled.area_screen == area_screen::unresolved);
     CHECK(labelled.label == regime::chaotic);
   }
 }
@@ -1155,42 +1107,269 @@ TEST_CASE("Pseudohyperbolic confirmation uses the custom horizon", "[analysis]")
   REQUIRE(std::accumulate(h.counts.begin(), h.counts.end(), h.below) == 200000);
 }
 
-TEST_CASE("Area drift distinguishes the confirmed quadratic reference orbits", "[analysis][ph-checks]")
+namespace
 {
-  auto opt = options(100000);
-  opt.n_transient = 100000;
-  label_options label_settings;
-  label_settings.confirm_steps = 1000000;
-  const auto check = [&](const auto &m, vec3 s, const std::array<std::int64_t, 3> &drifts, bool drift)
+  constexpr std::array area_maps{quadratic(0.08544, 0.7463, 0.7), quadratic(0.1944, 0.8008, 0.5)};
+  constexpr std::array area_starts{vec3{0.59763194798931096, 0.58487441928787243, 0.59223090838682602},
+                                   vec3{0.62299180298290435, 0.61023427428146582, 0.61759076338041941}};
+  constexpr std::array<std::int64_t, 4> area_lengths{250, 500, 1000, 2000};
+
+  analysis_options area_options(std::int64_t steps)
   {
-    const auto initial = analyze(m, s, opt);
-    const auto abar = initial.lyapunov_exponents[0] + initial.lyapunov_exponents[1];
-    const auto confirmed = label_orbit(m, s, opt, label_settings);
-    CHECK(confirmed.label == (drift ? regime::chaotic : regime::pseudohyperbolic));
-    REQUIRE(confirmed.n_steps == label_settings.confirm_steps);
-    REQUIRE(confirmed.area_checks.size() == drifts.size());
-    for (std::size_t i = 0; i < drifts.size(); ++i)
+    auto opt = options(steps);
+    opt.n_transient = 100000;
+    opt.area_windows.assign(area_lengths.begin(), area_lengths.end());
+    return opt;
+  }
+} // namespace
+
+TEST_CASE("Area windows include ties, overlap and A(0)", "[analysis][area-windows]")
+{
+  const std::vector<std::int64_t> lengths{2, 3};
+  analysis_detail::area_window_tracker tracker(lengths);
+  constexpr std::array increments{1., -3., 1., 1., 1., 1., -1., 2.};
+  for (const auto [i, increment] : increments | std::views::enumerate)
+  {
+    tracker.push(increment);
+    const auto n = i + 1;
+    if (n != 1 && n != 4 && n != 8)
+      continue;
+    CAPTURE(n);
+    const auto stats = tracker.statistics();
+    const auto argmin = tracker.argmin();
+    if (n == 1)
     {
-      CAPTURE(i);
-      const auto &area = confirmed.area_checks[i];
-      REQUIRE(area.has_value());
-      CHECK(area->margin == label_settings.area_margin_fractions[i] * abar);
-      CHECK(area->gap.final - area->gap.prefix == drifts[i]);
+      for (std::size_t k = 0; k < lengths.size(); ++k)
+      {
+        CHECK(std::isnan(stats.windows[k].min_rate));
+        CHECK(stats.windows[k].nonpositive == 0);
+        CHECK_FALSE(argmin[k].has_value());
+      }
+      CHECK(stats.drawdown == 0.);
     }
-    CHECK(confirmed.beta2_unresolved == false);
-    CHECK(confirmed.area_drift == drift);
-  };
-  SECTION("B = 0.7") { check(quadratic(-0.02, 0.85, 0.7), {0.511, 0.512, 0.510}, {0, 0, 0}, false); }
-  SECTION("B = 0.5")
+    else
+    {
+      CHECK(stats.windows[0].min_rate == -1.);
+      CHECK(stats.windows[1].min_rate == -1. / 3.);
+      CHECK(stats.windows[0].nonpositive == (n == 4 ? 2 : 3));
+      CHECK(stats.windows[1].nonpositive == 2);
+      CHECK(argmin[0] == 2);
+      CHECK(argmin[1] == 3);
+      CHECK(stats.drawdown == 3.);
+    }
+  }
+
+  const std::vector<std::int64_t> constant_lengths{2, 4};
+  for (const auto increment : {0.25, -0.25})
   {
-    const auto m = quadratic(0.1912, 0.8008, 0.5);
-    constexpr vec3 s{0.613, 0.614, 0.612};
-    check(m, s, {50, 36, 36}, true);
-    // A threshold at the zero-margin drift distinguishes both the index and the inclusive comparison.
-    label_settings.area_margin_decide = 0.0;
-    label_settings.area_drift_min = 50;
-    const auto confirmed = label_orbit(m, s, opt, label_settings);
-    CHECK(confirmed.area_drift == true);
-    CHECK(confirmed.label == regime::chaotic);
+    CAPTURE(increment);
+    analysis_detail::area_window_tracker constant(constant_lengths);
+    for (int k = 0; k < 16; ++k)
+      constant.push(increment);
+    const auto stats = constant.statistics();
+    const auto argmin = constant.argmin();
+    for (std::size_t i = 0; i < constant_lengths.size(); ++i)
+    {
+      CHECK(stats.windows[i].min_rate == increment);
+      CHECK(stats.windows[i].nonpositive == (increment < 0. ? 16 - constant_lengths[i] + 1 : 0));
+      CHECK(argmin[i] == constant_lengths[i]);
+    }
+    CHECK(stats.drawdown == (increment < 0. ? 4. : 0.));
+  }
+}
+
+TEST_CASE("Analysis reproduces reference area windows", "[analysis][area-windows]")
+{
+  constexpr double prefix_rates[2][4]{{6.432705805e-03, 1.235220718e-02, 1.388863814e-02, 1.527631878e-02},
+                                      {-7.078439484e-03, -5.048628711e-03, -2.318679144e-03, 1.542253372e-03}};
+  constexpr double final_rates[2][4]{{6.355455078e-03, 1.211372044e-02, 1.383194746e-02, 1.504482046e-02},
+                                     {-7.166657878e-03, -5.048628711e-03, -2.318679144e-03, 1.542253372e-03}};
+  constexpr std::int64_t prefix_counts[2][4]{{0, 0, 0, 0}, {6277, 936, 141, 0}};
+  constexpr std::int64_t final_counts[2][4]{{0, 0, 0, 0}, {47139, 3253, 147, 0}};
+  constexpr std::int64_t argmin[2][4]{{698854, 959472, 179216, 952142}, {591221, 25164, 11868, 8232}};
+  constexpr double prefix_drawdowns[]{1.889761766, 2.760753464};
+  constexpr double final_drawdowns[]{1.892252565, 2.760753464};
+  constexpr double mean_rates[]{0.016905989, 0.007375894};
+  auto opt = area_options(1000000);
+  opt.angles = false;
+  opt.diagnostics = true;
+  for (std::size_t p = 0; p < area_maps.size(); ++p)
+  {
+    CAPTURE(p);
+    const auto a = analyze(area_maps[p], area_starts[p], opt);
+    REQUIRE(a.orbit_status == status::success);
+    CHECK_THAT(a.lyapunov_exponents[0] + a.lyapunov_exponents[1], Catch::Matchers::WithinAbs(mean_rates[p], 5e-10));
+    REQUIRE(a.area_prefix.windows.size() == area_lengths.size());
+    REQUIRE(a.area_final.windows.size() == area_lengths.size());
+    REQUIRE(a.diagnostics->area_rate_argmin.size() == area_lengths.size());
+    for (std::size_t i = 0; i < area_lengths.size(); ++i)
+    {
+      CAPTURE(area_lengths[i]);
+      CHECK_THAT(a.area_prefix.windows[i].min_rate, Catch::Matchers::WithinAbs(prefix_rates[p][i], 1e-11));
+      CHECK_THAT(a.area_final.windows[i].min_rate, Catch::Matchers::WithinAbs(final_rates[p][i], 1e-11));
+      CHECK(a.area_prefix.windows[i].nonpositive == prefix_counts[p][i]);
+      CHECK(a.area_final.windows[i].nonpositive == final_counts[p][i]);
+      CHECK(a.diagnostics->area_rate_argmin[i] == argmin[p][i]);
+    }
+    CHECK_THAT(a.area_prefix.drawdown, Catch::Matchers::WithinAbs(prefix_drawdowns[p], 1e-8));
+    CHECK_THAT(a.area_final.drawdown, Catch::Matchers::WithinAbs(final_drawdowns[p], 1e-8));
+  }
+}
+
+TEST_CASE("Area screen uses inclusive thresholds at the configured windows", "[analysis][area-screen]")
+{
+  analysis_options opt;
+  opt.area_windows = {500, 1000};
+  const label_options lab;
+  labelled_orbit orbit{};
+  orbit.result.area_prefix.windows = {{0.004, 0}, {0.125, 0}};
+  orbit.result.area_final.windows = {{lab.area_rate_min, 0}, {0.09375, 0}};
+  auto &final = orbit.result.area_final.windows;
+  auto &prefix = orbit.result.area_prefix.windows;
+
+  auto expected = area_screen::unresolved;
+  SECTION("A nonpositive long window takes precedence")
+  {
+    final[1].nonpositive = 1;
+    expected = area_screen::long_contraction;
+  }
+  SECTION("Both comparisons include equality") { expected = area_screen::clear; }
+  SECTION("The rate falls just below its threshold") { final[0].min_rate = std::nextafter(lab.area_rate_min, 0.); }
+  SECTION("The ratio falls just below its threshold") { final[1].min_rate = std::nextafter(final[1].min_rate, 0.); }
+  SECTION("Exchanging the windows fails the ratio")
+  {
+    std::swap(prefix[0], prefix[1]);
+    std::swap(final[0], final[1]);
+  }
+  label_detail::set_flags(orbit, opt, lab);
+  CHECK(orbit.area_screen == expected);
+}
+
+TEST_CASE("The area screen separates the reference orbits at confirmation", "[analysis][area-screen]")
+{
+  const auto opt = area_options(100000);
+  label_options lab;
+  lab.confirm_steps = 1000000;
+  for (std::size_t i = 0; i < area_maps.size(); ++i)
+  {
+    CAPTURE(i);
+    const auto pilot = label_detail::run_analysis(area_maps[i], area_starts[i], opt, lab, label_detail::run_role::pilot);
+    CHECK(pilot.label == regime::pseudohyperbolic);
+    CHECK_FALSE(pilot.area_screen.has_value());
+    const auto a = label_orbit(area_maps[i], area_starts[i], opt, lab);
+    REQUIRE(a.n_steps == lab.confirm_steps);
+    REQUIRE(classify(a.result, lab) == regime::pseudohyperbolic);
+    CHECK(a.beta2_unresolved == false);
+    CHECK(a.area_screen == (i == 0 ? area_screen::clear : area_screen::long_contraction));
+    CHECK(a.label == (i == 0 ? regime::pseudohyperbolic : regime::chaotic));
+    CHECK(a.result.area_final.windows[2].nonpositive == (i == 0 ? 0 : 147));
+  }
+
+  lab.area_rate_min = 0.1;
+  const auto unresolved = label_orbit(area_maps[0], area_starts[0], opt, lab);
+  CHECK(unresolved.area_screen == area_screen::unresolved);
+  CHECK(unresolved.beta2_unresolved == false);
+  CHECK(unresolved.label == regime::chaotic);
+
+  auto without_angles = opt;
+  without_angles.angles = false;
+  const auto chaotic = label_detail::run_analysis(area_maps[0], area_starts[0], without_angles, lab, label_detail::run_role::decides_label);
+  CHECK(chaotic.label == regime::chaotic);
+  CHECK_FALSE(chaotic.area_screen.has_value());
+}
+
+TEST_CASE("Every sampled singular-value product bounds the area of E^cu", "[analysis][sv-windows]")
+{
+  constexpr std::int64_t steps = 20000;
+  const auto &m = area_maps[0];
+  const auto opt = area_options(steps);
+  auto state = area_starts[0];
+  REQUIRE(transient(m, state, opt.n_transient) == status::success);
+  analysis_detail::forward_sweep forward{state};
+  for (std::int64_t k = 0; k < opt.n_relax; ++k)
+    forward.step(m, m.jacobian(forward.state));
+  const double log_abs_B = std::log(std::abs(m.B));
+  std::vector<double> prefix_sum(steps + 1);
+  std::vector<jac> jacobians;
+  for (std::int64_t k = 1; k <= steps; ++k)
+  {
+    const auto j = m.jacobian(forward.state);
+    jacobians.push_back(j);
+    const auto norms = forward.step(m, j);
+    prefix_sum[k] = prefix_sum[k - 1] + (log_abs_B + std::log(norms[1]));
+  }
+
+  for (const auto length : area_lengths)
+  {
+    CAPTURE(length);
+    analysis_detail::sv_window_tracker tracker(length, m.B);
+    const auto stride = length / 8;
+    for (std::int64_t k = 1; k <= steps; ++k)
+    {
+      const auto window = tracker.push(jacobians[k - 1]);
+      const bool expected = k >= length && (k - length) % stride == 0;
+      if (window.has_value() != expected)
+      {
+        CAPTURE(k);
+        FAIL("A product finished at the wrong step");
+      }
+      if (window)
+      {
+        CAPTURE(k);
+        CHECK(prefix_sum[k] - prefix_sum[k - length] <= window->log_area + 1e-9);
+      }
+    }
+  }
+}
+
+TEST_CASE("Point diagnostics reproduce reference singular-value window minima", "[analysis][sv-windows]")
+{
+  constexpr std::int64_t counts[]{3218, 1605, 793, 393};
+  constexpr double area_rates[2][4]{{9.415184381e-03, 1.366768722e-02, 1.513252970e-02, 1.566752409e-02},
+                                    {-5.155669080e-03, -2.942514020e-03, 7.345825497e-04, 2.642843609e-03}};
+  constexpr double gap_rates[2][4]{{3.478626858e-01, 3.600508023e-01, 3.657257393e-01, 3.691886046e-01},
+                                   {6.020872330e-01, 6.130008456e-01, 6.243624059e-01, 6.310249877e-01}};
+  auto opt = area_options(100000);
+  opt.diagnostics = true;
+  opt.segment = 30001;
+  for (std::size_t p = 0; p < area_maps.size(); ++p)
+  {
+    CAPTURE(p);
+    const auto a = analyze(area_maps[p], area_starts[p], opt);
+    REQUIRE(a.orbit_status == status::success);
+    const auto &checkpoints = a.diagnostics->checkpoints;
+    REQUIRE(checkpoints.back().steps == 100000);
+    for (const auto &checkpoint : checkpoints)
+    {
+      CAPTURE(checkpoint.steps);
+      REQUIRE(checkpoint.sv_windows.size() == area_lengths.size());
+      for (std::size_t i = 0; i < area_lengths.size(); ++i)
+      {
+        const auto length = area_lengths[i];
+        const auto &s = checkpoint.sv_windows[i];
+        CAPTURE(length);
+        CHECK(s.count == (checkpoint.steps < length ? 0 : 1 + (checkpoint.steps - length) / (length / 8)));
+        if (s.count == 0)
+        {
+          CHECK(std::isnan(s.min_area_rate));
+          CHECK(std::isnan(s.min_gap_rate));
+        }
+        else
+          CHECK(checkpoint.area.windows[i].min_rate <= s.min_area_rate + 1e-12);
+      }
+    }
+    for (std::size_t i = 0; i < area_lengths.size(); ++i)
+    {
+      CAPTURE(area_lengths[i]);
+      const auto &s = checkpoints.back().sv_windows[i];
+      CHECK(s.count == counts[i]);
+      CHECK_THAT(s.min_area_rate, Catch::Matchers::WithinAbs(area_rates[p][i], 1e-9));
+      CHECK_THAT(s.min_gap_rate, Catch::Matchers::WithinAbs(gap_rates[p][i], 1e-9));
+    }
+    if (p == 1)
+    {
+      CHECK(checkpoints.back().sv_windows[2].min_area_rate > 0.);
+      CHECK_THAT(a.area_final.windows[2].min_rate, Catch::Matchers::WithinAbs(-2.318679144e-03, 1e-11));
+    }
   }
 }

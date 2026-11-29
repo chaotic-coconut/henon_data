@@ -66,8 +66,8 @@ Orbit, escape & Direct iteration in double precision, escape at $\abs z\ge10$ or
 Start points & SplitMix64 hash of (family, $i$, $j$, attempt), uniform box & \ref{sec:start} \\
 $\Lambda_1$, $\Lambda_3$, $\Lambda_2$ & Single tangent vector and single normal vector, sum rule for $\Lambda_2$ & \ref{sec:lyap} \\
 $\beta_1$, $\beta_2$ & Forward and backward single vectors, segments with overlap & \ref{sec:angles} \\
-Area growth in $\Ecu$ & Cofactor identity, record gaps with margins & \ref{sec:area} \\
-Convergence flags & Prefix minima, record-gap drift & \ref{sec:flags} \\
+Area growth in $\Ecu$ & Cofactor identity, overlapping windows & \ref{sec:area} \\
+Convergence flags & Prefix minima, area screen & \ref{sec:flags} \\
 Singular-value gap & Structured products $P$ and $P^{-T}$, power-of-two scaling, Jacobi rotations & \ref{sec:svgap} \\
 Labels & Thresholds on exponents and angles, confirmation run, two uniformity checks & \ref{sec:labels} \\
 \bottomrule
@@ -111,7 +111,7 @@ The Jacobian at a point is a companion matrix:
   \label{eq:jac}
 \end{equation}
 The config accepts $10^{-6}\le\abs B<1$. Since $\det J=B$, the upper bound gives volume contraction.
-The PH rules and area margins assume this contraction. The lower bound limits the scale of $J^{-T}$.
+The PH rules assume this contraction. The lower bound limits the scale of $J^{-T}$.
 
 The code stores only the pair $(c,d)$ (type \code{jac}). The four products that the algorithms need have closed forms
 (Appendix~\ref{app:jac}):
@@ -372,118 +372,47 @@ Pseudohyperbolicity needs uniform area expansion: there are $\lambda>0$ and $C\g
   \label{eq:uniform}
 \end{equation}
 The condition $\Lambda_1+\Lambda_2>0$ is only the average. It holds also on attractors that contain area-contracting
-periodic orbits, which the orbit visits for long times near tangencies.
+periodic orbits.
 
-\paragraph{Record gaps.} Let $A_\varepsilon(k)=A(k)-\varepsilon k$ with a margin $\varepsilon\ge0$. A step $k$ is a
-record if $A_\varepsilon(k)$ exceeds its value at every earlier step. Step 0 is the first record, and a tie is not a
-record. The statistic $G_\varepsilon(N)$ is the longest gap between consecutive records up to step $N$, including the
-open gap from the last record to $N$.
+For each length $L$, compute the gain $G_L(k)=A(k)-A(k-L)$ of every overlapping window ending at $k\ge L$.
+The minimum of $G_L(k)/L$ and the count of $G_L(k)\le0$ are stored at $P=\lfloor n/10\rfloor$ and at $n$.
+The drawdown at $N$ is $\max_{0\le k\le N}\bigl(\max_{0\le s\le k}A(s)-A(k)\bigr)$.
+The running maximum includes $A(0)=0$. A ring holds the last $\max L+1$ prefix sums.
+The error in a window difference accumulates over the last $L$ additions.
 
-\begin{proposition}[Appendix~\ref{app:gaps}]\label{prop:gaps}
-If~\eqref{eq:uniform} holds with $\lambda>\varepsilon$, then every record gap is at most
-$\lfloor C/(\lambda-\varepsilon)\rfloor+1$, for every orbit length $N$.
-\end{proposition}
-
-So under uniform expansion the gaps stay bounded as $N$ grows. A long stay near an area-contracting orbit produces a
-long gap, and longer orbits find closer and longer stays. The generator therefore compares $G_\varepsilon$ at the prefix
-$P=\lfloor n/10\rfloor$ and at $n$. It flags \code{area\_drift} when the difference is at least \code{area\_drift\_min}.
-The default threshold is three steps.
-
-\subsection{Algorithm}
-
-\begin{algorithm}[ht]
-\caption{Record-gap tracker for one margin $\varepsilon$}
-\begin{algorithmic}[1]
-\State $d\gets0$, $t\gets0$, $G\gets0$ \Comment{$d = A_\varepsilon(k)$ minus the current record}
-\For{$k=1,\dots,n$}
-  \State $d\gets d+(a_k-\varepsilon)$
-  \If{$d>0$} \Comment{strict: a tie is not a record}
-    \State $G\gets\max(G,\,k-t)$, \quad $d\gets0$, \quad $t\gets k$
-  \EndIf
-  \If{$k=P$} \State store $\max(G,\,P-t)$ \EndIf
-\EndFor
-\State store $\max(G,\,n-t)$
-\end{algorithmic}
-\end{algorithm}
-
-\begin{itemize}
-\item \textbf{Cost:} one addition and one comparison per step and margin, $O(1)$ memory. The grid study measured
-  about 2.5\,ns per step for three margins, against about 74\,ns for the whole analysis.
-\item \textbf{Rounding:} the tracker accumulates the distance from the current record, not the whole sum $A_\varepsilon$.
-  The rounding error then builds up only within one gap. With the whole sum, the error grows with $n$, and a near tie can
-  register as a false record. A review found such a case: a margin near $1.58\cdot10^{-3}$ on the $B=0.7$ reference
-  orbit gave the gaps 86/88 with exact summation and with this form, and 86/86 with the whole sum.
-\end{itemize}
-
-\paragraph{Margins.} The margins are fractions of the pilot rate: $\varepsilon_m = f_m\bar a$ with
-$\bar a=\Lambda_1+\Lambda_2$ from the pilot run and $f_m\in\{0,\tfrac18,\tfrac14\}$ by default. A relative margin makes
-the test comparable across maps with different rates.
-The flag uses \code{area\_margin\_decide}, which defaults to $f=\tfrac14$.
-
-\subsection{Why this test, and the alternatives}
-
-The grid study compared several statistics on the confirmed PH pixels between $10^6$ and $10^7$ steps.
-\begin{itemize}
-\item \textbf{Record-gap drift.} Its values are bimodal: at $\bar a/4$, 317 pixels drift by 0 to 2 steps, 113 by 10 or
-  more, and only 3 lie in between. The cutoff 3 sits in the empty valley. A drift of 1 or 2 steps is the period-two
-  granularity of the gaps. All 68 area-chaotic pixels ($\Lambda_1+\Lambda_2\le0$) fail every area test.
-\item \textbf{Sliding windows} $\min_i A(i+\tau)-A(i)$ with a fixed $\tau$ (cost $O(n)$ per $\tau$ with a monotone
-  queue). At $B=0.5$, $\tau=1600$ flagged 38\% of the PH-labelled pixels against 73\% for the drift: the negative
-  stretches are longer than $\tau$. A shorter $\tau=400$ flagged 76\%, but also 6--8\% at $B=0.6$ and 0.7 and 20\% of
-  the twins. A fixed window length has no good value.
-\item \textbf{Best-plane area} $\ln(s_1s_2)$ of Jacobian products of length $L$ (Section~\ref{sec:svgap}): 35\% at
-  $L=1000$ and $B=0.5$, the same fixed-length problem.
-\item \textbf{Block quantiles} of restarted maxima: too noisy with ten $10^6$-step blocks. It flagged 91 pixels that do
-  not drift.
-\item \textbf{Search for area-contracting periodic orbits}: strong evidence when it succeeds, but expensive and never
-  complete.
-\end{itemize}
-
-\subsection{Limitations}
-
-\begin{itemize}
-\item A finite orbit cannot prove~\eqref{eq:uniform}. The drift detects failures that grow between $n/10$ and $n$. A
-  failure on longer time scales stays hidden.
-\item The test compares only two horizons. In the grid study, the drift from $10^5$ to $10^6$ disagreed with the drift
-  from $10^6$ to $10^7$ for 14\% of the pixels. The flag is therefore computed only at the label horizon, normally
-  $10^7$ steps.
-\item The margin matters near the boundary: for 1--12\% of the pixels per grid, the gaps were stable at $\bar a/8$ and
-  drifted at $\bar a/4$. The output stores all margins.
-\end{itemize}
+For a continuous invariant $\Ecu$ over a compact invariant set, let $a(x)$ be the one-step log-area gain.
+The lower edge satisfies
+\[
+  \lim_{L\to\infty}\min_x\frac{1}{L}\sum_{j=0}^{L-1}a(f^j x)
+    = \min_{\mu\,\text{invariant}}\int a\,d\mu .
+\]
+This is the ergodic optimization formula applied to $-a$~\cite{jenkinson2019}, with convergence by
+superadditivity of the minima before division by $L$.
+If this value is positive, some length has a positive minimum everywhere and its windows can be concatenated
+to give~\eqref{eq:uniform}. Conversely, integrating~\eqref{eq:uniform} against an invariant measure gives a positive
+lower bound on its mean rate. A finite sample only screens the measured orbit. It can miss a strongly unstable
+contracting saddle.
 
 %======================================================================
 \section{Convergence flags}\label{sec:flags}
 %======================================================================
 
-The label horizon $H$ is \code{confirm\_steps} when it exceeds \code{n\_steps}, and \code{n\_steps} otherwise.
-A run that decides the label at $H$ and passes the PH rule attempts both uniformity checks.
-The label stays PH only if both flags are false. A true or null flag gives chaotic.
-A null flag means the check could not run. The output keeps the flags.
+The label horizon $H$ is the larger of \code{n\_steps} and \code{confirm\_steps}.
+A run sets the checks when it decides the label at $H$ and passes the PH rule.
+The label stays PH when the area screen is clear and the angle flag is false.
+A failed or missing check gives chaotic.
 \begin{itemize}
-\item \code{beta2\_unresolved}: true when $\sin\min\beta_2 < r\,\sin\min_{\text{prefix}}\beta_2$.
-  The default ratio is 0.8. The flag marks a falling angle minimum.
-\item \code{area\_drift}: the test of Section~\ref{sec:area} at the fraction \code{area\_margin\_decide}.
-  The default is $f=\tfrac14$. Without confirmation only the zero margin exists, so the config requires this fraction
-  to be zero.
+\item \code{beta2\_unresolved} is true when $\sin\min\beta_2 < r\,\sin\min_{\text{prefix}}\beta_2$.
+  The default ratio is 0.8.
+\item \code{area\_screen} is \code{long\_contraction} (2) when any window of length \code{area\_long\_window}
+  has nonpositive gain. A \code{clear} (0) result requires both rate checks.
+  The final minimum at \code{area\_rate\_window} must reach \code{area\_rate\_min}.
+  The final long-window rate must reach \code{area\_keep\_ratio} times its prefix minimum.
+  The screen is \code{unresolved} (1) if either rate check fails and no long window contracts.
 \end{itemize}
-In the generator output, regime 3 means that the PH rule and both checks passed.
-\code{henon\_point} runs the checks only at $H$ and only for a PH or hyperbolic pilot label.
-Other requests report the PH rule result with null flags.
-Rows with regime 2 and flags that are not both null passed the PH rule but failed a check.
 
-The flag thresholds are calibrated for $H=10^7$ with a prefix of $10^6$.
-At $H=10^6$, the minimum $\beta_2$ of real PH orbits can still fall by more than $20\%$.
-Both \code{quad\_test} and \code{twins\_test} confirm at $H=10^6$ and illustrate this effect.
-The checks lowered the PH count from 224 to 202 on \code{quad\_test}.
-On \code{twins\_test}, the count fell from 102 to 54.
-
-\paragraph{Why.} Both flags are cheap diagnostics of convergence in orbit length. In the grid study, the three-way rule
-(fail, pass, unresolved) marked 8 of the 30 PH-labelled twins pixels as unresolved, and 5 of the 6 drifting twins pixels
-were among them.
-
-\paragraph{Limitation.} A comparison of two points ($n/10$ and $n$) is a crude convergence test. Ratios of minima alone
-are poor classifiers: neighbouring pixels disagreed in 25--42\% of the pairs.
-The flags decide the label, so this uncertainty affects the label near the thresholds.
+\code{henon\_point} sets the checks only at $H$ and only if the generator would run $H$ for that pixel.
+Other requests report the rule result with null checks. The window statistics describe the requested run.
 
 %======================================================================
 \section{Singular-value gap of Jacobian products}\label{sec:svgap}
@@ -702,7 +631,6 @@ Piece & ns per step & Memory \\
 \midrule
 Map step and Jacobian & 8.6 & none \\
 Forward pass ($\Lambda_1$, $\Lambda_3$, area increment), map included & 33.1 & none \\
-Record gaps, three margins & $+2.5$ & none \\
 Angle backward sweep ($\beta_1$, $\beta_2$, prefix, histograms) & $+41$ & 64\,B per step of a segment \\
 Singular-value gap, one product length & $+32$ to $+37$ & none \\
 \bottomrule
@@ -715,12 +643,12 @@ timed with the closed-form eigenvalue. The range includes the measured extra cos
 \begin{itemize}
 \item \textbf{The forward pass is needed in both routes.} For the tested constant Jacobian, exponents from block
   products have a bias of order $c_i/L$ (about $0.7/50=0.014$ at $L=50$), far above \code{le\_zero}.
-  The record gaps need the area increment of every step along $\Ecu$, which only the forward normal gives.
-\item \textbf{Angles route} (current default): $33+2.5+41\approx77$\,ns per step and 64\,MB per thread for the
+  The area windows need the area increment of every step along $\Ecu$, which only the forward normal gives.
+\item \textbf{Angles route} (excluding the area windows): $33+41\approx74$\,ns per step and 64\,MB per thread for the
   segments.
-\item \textbf{Singular-value route} (forward pass, record gaps, one gap length): $33+2.5+35\approx71$\,ns per step and
+\item \textbf{Singular-value route} (forward pass and one gap length): $33+35\approx68$\,ns per step and
   no stored segments. That is about 8\% faster. With two lengths, as the grid study recommends for robustness
-  ($L=30$ and 50), it is about $106$\,ns and slower than the angles.
+  ($L=30$ and 50), it is about $103$\,ns and slower than the angles.
 \item The gap $\ln s_1-\ln s_2$ would test domination for a hyperbolic label with one unstable direction.
   The same products give this gap at no extra cost.
   The current hyperbolic rule uses $\Lambda_2$ and the resolved minimum $\beta_1$.
@@ -757,8 +685,8 @@ which matters for many threads or higher dimensions.
   rigorous one-sided statement: no splitting separates the rates over that block by more than $e^{\delta_L}$. The angle
   tests transversality, which is necessary for domination but not sufficient.
 \item \textbf{Area expansion (V).} For an invariant splitting, one length suffices: if the area of $\Ecu$ grows over $L$
-  steps by a factor above 1 from every point of the attractor, (V) holds. The record gaps are a detector: bounded under
-  (V) (Proposition~\ref{prop:gaps}), so growing gaps refute (V) statistically. Bounded gaps along one orbit prove nothing.
+  steps by a factor above 1 from every point of the attractor, (V) holds. The area screen samples the minimum rate
+  at several lengths along one orbit.
 \item \textbf{Proofs.} Along one orbit, neither route is a proof. A computer-assisted proof needs uniformity over the
   whole attractor: a covering by boxes, interval arithmetic, and invariant cone fields checked at one iterate, which
   give domination and expansion at once. The finite-product view of the singular-value route is the natural start for
@@ -769,7 +697,7 @@ which matters for many threads or higher dimensions.
 \subsection{Recommendation}
 
 Keep the angles for the labels: they sample every step, they are comparable with the literature~\cite{twins2022}, and
-they locate the tangencies. Keep the record gaps for (V): they are the cheapest and the best detector in the grid study.
+they locate the tangencies. Use the area windows to screen for (V) along the orbit.
 Keep the singular-value gap as the theory-backed cross-check at $L=30$ or 50, normalized by $L(\Lambda_2-\Lambda_3)$.
 Move the domination test to the gap only if the memory of the backward sweep becomes the limit.
 
@@ -797,7 +725,7 @@ Move the domination test to the gap only if the memory of the backward sweep bec
 The tests check properties with known answers, not only earlier outputs.
 \begin{itemize}
 \item \textbf{Independent references:} Benettin's method with Gram--Schmidt for the exponents, a backward QR for the
-  backward vectors, a pure-Python implementation for the golden values of the record gaps and the singular-value gaps.
+  backward vectors, independent calculations of the area window statistics and singular-value gaps.
 \item \textbf{Identities:}
   \begin{itemize}
   \item the exponents sum to $\ln\abs B$;
@@ -838,7 +766,7 @@ Algorithm & Cost & Main limitation & Main alternative \\
 Structured Jacobian products & $\le3$ mult.\ per product & specific to~\eqref{eq:map} & general $3\times3$ matrices \\
 Single vectors for $\Lambda_i$ & 2 vectors per step & statistical error $\sim n^{-1/2}$ & Benettin with QR \\
 Single vectors for angles & 2 more vectors, 64\,B/step stored & finite-sample minimum, transversality only & covariant Lyapunov vectors \\
-Record gaps & 1 add per margin & two horizons, finite orbit & sliding windows, block statistics \\
+Area windows & constant work per length & finite orbit & periodic orbit search \\
 Singular-value gap & 2 products, largest eigenvalues of $PP^T$ and $QQ^T$ & aligned blocks, length choice & product SVD, sliding blocks \\
 Jacobi for $\lambda_{\max}$ & 2 to 4 sweeps typical, 8 at most per norm & slower than the closed form & closed form, Eigen QR solver \\
 SplitMix64 seeds & 7 SplitMix64 steps per orbit & offsets repeat across equal grids & Philox, Threefry \\
@@ -904,16 +832,6 @@ For the cubic map, $Z^2/2=50$ at the crossing threshold, which gives the second 
 After division by $Z$, both growth conditions become weaker as $Z$ increases.
 \end{remark}
 
-\subsection{Bounded record gaps under uniform expansion}\label{app:gaps}
-
-Assume~\eqref{eq:uniform} with $\lambda>\varepsilon$, and let $t$ be a record, so $A_\varepsilon(t)$ is the maximum so
-far. For $m>C/(\lambda-\varepsilon)$,
-\[
-  A_\varepsilon(t+m)-A_\varepsilon(t) = A(t+m)-A(t)-\varepsilon m \ \ge\ (\lambda-\varepsilon)m-C\ >\ 0,
-\]
-so a new record occurs at the latest at $m=\lfloor C/(\lambda-\varepsilon)\rfloor+1$. This bounds every completed gap and
-the open gap, independently of the orbit length.
-
 \subsection{One Jacobi rotation}\label{app:jacobi}
 
 For the pair $(p,q)$ of the symmetric matrix $G$, let $h=(g_{qq}-g_{pp})/2$. The rotation that sets $g_{pq}$ to zero has
@@ -933,6 +851,11 @@ $h^2+g_{pq}^2$ underflows.
 
 %======================================================================
 \begin{thebibliography}{99}
+
+\bibitem{jenkinson2019}
+O.~Jenkinson, \emph{Ergodic optimization in dynamical systems},
+Ergodic Theory and Dynamical Systems \textbf{39} (2019), 2593--2618.
+\url{https://doi.org/10.1017/etds.2017.142}
 %======================================================================
 
 \bibitem{benettin1980}

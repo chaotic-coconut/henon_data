@@ -40,22 +40,18 @@ namespace henon_data
     // At 1e6 steps, its beta2 falls below beta_min, and the label becomes chaotic.
     std::int64_t confirm_steps = 10'000'000;
 
-    // Fractions of LE1 + LE2 from the pilot. In the generator, positive fractions need confirmation.
-    // Positive fractions also need a positive pilot area rate.
-    std::vector<double> area_margin_fractions{0.0, 0.125, 0.25};
-    double area_margin_decide = 0.25; // Fraction whose record gaps set area_drift.
-    // Period-two variation can grow a record gap by one or two steps. The default of 3 ignores it.
-    std::int64_t area_drift_min = 3; // Minimum record gap growth in steps for area_drift.
+    std::int64_t area_rate_window = 500;
+    double area_rate_min = 1e-3;
+    std::int64_t area_long_window = 1000;
+    double area_keep_ratio = 0.75;
     double beta2_fall_ratio = 0.8;   // Threshold for the ratio of full-run to prefix beta2 sines.
   };
 
-  struct area_measurement
+  enum class area_screen : std::uint8_t
   {
-    // The absolute log-area margin per step equals the fraction times the pilot area rate.
-    // The zero fraction always gives a zero margin.
-    double margin;
-    // gap.prefix and gap.final give the longest record gaps at the prefix and full run, in steps.
-    area_gap gap{};
+    clear,
+    unresolved,
+    long_contraction
   };
 
   struct labelled_orbit
@@ -64,10 +60,9 @@ namespace henon_data
     regime label;
     // Measurement length in steps for the stored pilot or confirmation.
     std::int64_t n_steps;
-    std::vector<std::optional<area_measurement>> area_checks{}; // One entry per configured fraction. points_batch relies on this size.
-    // A run can set flags only when it decides the label and passes the PH rule.
-    // The run keeps PH only if both flags are false. Otherwise it assigns chaotic.
-    std::optional<bool> beta2_unresolved{}, area_drift{};
+    // Only the PH rule at the label horizon makes these checks applicable.
+    std::optional<bool> beta2_unresolved;
+    std::optional<henon_data::area_screen> area_screen;
   };
 
   namespace label_detail
@@ -151,96 +146,43 @@ namespace henon_data
       return std::max(n_steps, label_settings.confirm_steps);
     }
 
-    // Estimate the mean log-area growth in E^cu per step from LE1 + LE2.
-    inline double area_growth_rate(const analysis &result) { return result.lyapunov_exponents[0] + result.lyapunov_exponents[1]; }
-
-    struct area_margin_setup
-    {
-      // analyze() takes a compact list of margins.
-      std::vector<double> margins;
-      // Each configured fraction has one output slot. The populated slots follow the order of margins.
-      // An empty slot marks a skipped check.
-      std::vector<std::optional<area_measurement>> checks;
-    };
-
-    // Convert each usable fraction to a log-area margin per step.
-    // The record gap uses log-area gain minus the margin at each step.
-    inline area_margin_setup area_margins_for(const label_options &label_settings, std::optional<double> pilot_area_rate)
-    {
-      area_margin_setup setup;
-      setup.checks.resize(label_settings.area_margin_fractions.size());
-      if (pilot_area_rate)
-      {
-        setup.margins.reserve(label_settings.area_margin_fractions.size());
-        for (std::size_t i = 0; i < label_settings.area_margin_fractions.size(); ++i)
-        {
-          const double fraction = label_settings.area_margin_fractions[i];
-          // Positive fractions require positive area growth in the pilot.
-          if (fraction != 0. && !(*pilot_area_rate > 0.))
-            continue;
-          // Zero tracks records in the raw log area, regardless of the pilot rate.
-          const double margin = fraction == 0. ? 0. : fraction * *pilot_area_rate;
-          if (std::isfinite(margin))
-          {
-            setup.margins.push_back(margin);
-            setup.checks[i].emplace(margin);
-          }
-        }
-      }
-
-      // Before a pilot rate is available, use the zero-margin check if configured.
-      // The config requires ascending fractions, so a configured zero comes first.
-      else if (!label_settings.area_margin_fractions.empty() && label_settings.area_margin_fractions.front() == 0.)
-      {
-        setup.margins = {0.};
-        setup.checks.front().emplace(0.);
-      }
-      return setup;
-    }
-
-    // Compare the prefix with the full run.
-    // Each flag starts null and stays null when its inputs are missing.
-    inline void set_flags(labelled_orbit &labelled, const label_options &label_settings)
+    inline void set_flags(labelled_orbit &labelled, const analysis_options &opt, const label_options &label_settings)
     {
       const auto &result = labelled.result;
       if (result.min_beta2 && result.min_beta2_prefix)
         labelled.beta2_unresolved = std::sin(*result.min_beta2) < label_settings.beta2_fall_ratio * std::sin(*result.min_beta2_prefix);
 
-      // Each fraction has a slot at the same index in area_checks, even when the check has no margin.
-      const auto deciding_fraction = std::ranges::find(label_settings.area_margin_fractions, label_settings.area_margin_decide);
-      if (deciding_fraction != label_settings.area_margin_fractions.end())
+      labelled.area_screen = area_screen::unresolved;
+      const auto index = [&opt](std::int64_t length)
+      { return static_cast<std::size_t>(std::ranges::find(opt.area_windows, length) - opt.area_windows.begin()); };
+      const auto long_index = index(label_settings.area_long_window);
+      if (long_index >= result.area_final.windows.size())
+        return;
+      const auto &long_final = result.area_final.windows[long_index];
+      if (long_final.nonpositive > 0)
       {
-        const auto &check =
-            labelled.area_checks[static_cast<std::size_t>(deciding_fraction - label_settings.area_margin_fractions.begin())];
-        if (check)
-          labelled.area_drift = check->gap.final - check->gap.prefix >= label_settings.area_drift_min;
+        labelled.area_screen = area_screen::long_contraction;
+        return;
       }
+
+      const auto rate_index = index(label_settings.area_rate_window);
+      if (rate_index < result.area_final.windows.size() && long_index < result.area_prefix.windows.size() &&
+          result.area_final.windows[rate_index].min_rate >= label_settings.area_rate_min &&
+          long_final.min_rate >= label_settings.area_keep_ratio * result.area_prefix.windows[long_index].min_rate)
+        labelled.area_screen = area_screen::clear;
     }
 
-    // Set the margins, call analyze(), and clear unresolved angles before assigning the label.
-    // Put the record gaps in their fraction slots. An escaped orbit has no record gaps.
-    // Apply the uniformity checks only when the run decides the label and passes the PH rule.
-    inline labelled_orbit run_analysis(const henon_map &m, vec3 state, analysis_options opt, const label_options &label_settings,
-                                       run_role role, std::optional<double> pilot_area_rate = std::nullopt)
+    inline labelled_orbit run_analysis(const henon_map &m, vec3 state, const analysis_options &opt, const label_options &label_settings,
+                                       run_role role)
     {
-      auto [margins, area_checks] = area_margins_for(label_settings, pilot_area_rate);
-      opt.area_margins = std::move(margins);
       auto result = analyze(m, state, opt);
       clear_unresolved_angles(result, label_settings);
       const auto label = classify(result, label_settings);
-      if (result.orbit_status == status::escaped)
-        std::ranges::fill(area_checks, std::nullopt);
-      auto gap = result.area_gaps.begin();
-      for (auto &check : area_checks)
-        if (check)
-          check->gap = *gap++;
-
-      labelled_orbit labelled{std::move(result), label, opt.n_steps, std::move(area_checks)};
+      labelled_orbit labelled{std::move(result), label, opt.n_steps, {}, {}};
       if (role == run_role::decides_label && label == regime::pseudohyperbolic)
       {
-        set_flags(labelled, label_settings);
-        // A null flag means the check did not run and cannot pass.
-        if (labelled.area_drift.value_or(true) || labelled.beta2_unresolved.value_or(true))
+        set_flags(labelled, opt, label_settings);
+        if (labelled.area_screen != area_screen::clear || labelled.beta2_unresolved.value_or(true))
           labelled.label = regime::chaotic;
       }
       return labelled;
@@ -249,7 +191,7 @@ namespace henon_data
 
   // The pilot runs for n_steps measured steps.
   // If the pilot label qualifies and H > n_steps, confirmation runs for H steps from the same start.
-  // Confirmation uses the pilot area rate for its margins. Its result replaces the pilot result.
+  // Its result replaces the pilot result.
   inline labelled_orbit label_orbit(const henon_map &m, vec3 state, analysis_options opt, const label_options &label_settings)
   {
     const auto horizon = label_detail::label_horizon(opt.n_steps, label_settings);
@@ -258,8 +200,7 @@ namespace henon_data
     if (label_detail::confirmation_candidate(pilot.label) && horizon > opt.n_steps)
     {
       opt.n_steps = horizon;
-      return label_detail::run_analysis(m, state, std::move(opt), label_settings, label_detail::run_role::decides_label,
-                                        label_detail::area_growth_rate(pilot.result));
+      return label_detail::run_analysis(m, state, opt, label_settings, label_detail::run_role::decides_label);
     }
     return pilot;
   }
