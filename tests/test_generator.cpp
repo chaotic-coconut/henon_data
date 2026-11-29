@@ -600,8 +600,60 @@ TEST_CASE("Point recomputation reproduces stored tasks and supplies extra histog
         REQUIRE(warnings.str().find(point_build.git_hash) != std::string::npos);
         const auto extra_points = read_table(out_dir / "points.parquet");
         const auto extra_windows = read_table(out_dir / "windows.parquet");
+        const auto diagnostics = read_table(out_dir / "diagnostics.parquet");
         REQUIRE(extra_points->num_rows() == 1);
         REQUIRE(extra_windows->num_rows() == 1);
+        REQUIRE(diagnostics->num_rows() == 1);
+        CHECK(diagnostics->num_columns() == 18);
+        CHECK(column<arrow::Int32Array>(diagnostics, "i")->Value(0) == i);
+        CHECK(column<arrow::Int32Array>(diagnostics, "j")->Value(0) == j);
+        CHECK(column<arrow::Int32Array>(diagnostics, "attempt")->Value(0) == attempt);
+        REQUIRE(diagnostics->schema()->metadata());
+        REQUIRE(extra_points->schema()->metadata());
+        CHECK(diagnostics->schema()->metadata()->Equals(*extra_points->schema()->metadata()));
+        for (const auto name : {"area_increment", "stretch_u", "sin_beta1", "sin_beta2"})
+        {
+          CAPTURE(name);
+          const auto series = column<arrow::ListArray>(diagnostics, name);
+          CHECK(series->value_length(0) == requested_window);
+          CHECK(series->values()->type_id() == arrow::Type::FLOAT);
+        }
+        const auto blocks = column<arrow::ListArray>(diagnostics, "sv_gap_blocks");
+        CHECK(blocks->value_length(0) == requested_window / cfg.analysis.sv_gap_product_steps);
+        const auto checkpoint_steps = column<arrow::ListArray>(diagnostics, "checkpoint_steps");
+        constexpr std::array<std::int64_t, 8> expected_steps{1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000};
+        REQUIRE(checkpoint_steps->value_length(0) == std::ssize(expected_steps));
+        const auto step_values = std::dynamic_pointer_cast<arrow::Int64Array>(checkpoint_steps->values());
+        REQUIRE(step_values);
+        for (const auto [index, step] : expected_steps | std::views::enumerate)
+          CHECK(step_values->Value(index) == step);
+        for (const auto name : {"le1", "le2", "le3", "min_beta1", "min_beta2", "sv_gap_min"})
+        {
+          CAPTURE(name);
+          const auto list = column<arrow::ListArray>(diagnostics, std::string("checkpoint_") + name);
+          REQUIRE(list->value_length(0) == std::ssize(expected_steps));
+          const auto values = std::dynamic_pointer_cast<arrow::DoubleArray>(list->values());
+          REQUIRE(values);
+          const auto point_name = std::string_view(name) == "sv_gap_min" ? "sv_gap_min_final" : name;
+          equal_double(values->Value(std::ssize(expected_steps) - 1), column<arrow::DoubleArray>(extra_points, point_name)->Value(0));
+        }
+        for (std::size_t k = 0; k < cfg.labels.area_margin_fractions.size(); ++k)
+        {
+          CAPTURE(k);
+          const auto list = column<arrow::ListArray>(diagnostics, std::format("checkpoint_area_gap_{}", k));
+          REQUIRE(list->IsValid(0));
+          REQUIRE(list->value_length(0) == std::ssize(expected_steps));
+          const auto values = std::dynamic_pointer_cast<arrow::Int64Array>(list->values());
+          REQUIRE(values);
+          CHECK(values->Value(std::ssize(expected_steps) - 1) ==
+                column<arrow::Int64Array>(extra_points, std::format("area_gap_final_{}", k))->Value(0));
+        }
+        const auto pilot_out = root / "pilot";
+        write_point(root, i, j, attempt, cfg.analysis.n_steps, requested_window, 0, pilot_out, build, warnings);
+        const auto pilot = read_table(pilot_out / "diagnostics.parquet");
+        CHECK(column<arrow::ListArray>(pilot, "checkpoint_area_gap_0")->IsValid(0));
+        CHECK(column<arrow::ListArray>(pilot, "checkpoint_area_gap_1")->IsNull(0));
+        CHECK(column<arrow::ListArray>(pilot, "checkpoint_area_gap_2")->IsNull(0));
         for (const auto name : {"beta1_hist", "beta2_hist"})
         {
           const auto hist = column<arrow::FixedSizeListArray>(extra_points, name);

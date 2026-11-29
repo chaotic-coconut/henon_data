@@ -19,6 +19,7 @@
 #include <limits>
 #include <numeric>
 #include <optional>
+#include <ranges>
 #include <utility>
 #include <vector>
 
@@ -601,6 +602,153 @@ TEST_CASE("The beta2 prefix minimum agrees with a shorter analysis", "[analysis]
       require_success(first_segment);
       REQUIRE(*first_segment.min_beta2 > *full.min_beta2_prefix);
     }
+  }
+}
+
+TEST_CASE("Diagnostics checkpoints agree with the prefix, full run and separate runs", "[analysis]")
+{
+  const auto &m = reference_maps[0];
+  const auto s = reference_start(map_family::quadratic, 0);
+  auto opt = options(27180);
+  opt.segment = 7000;
+  opt.window_length = 5000;
+  opt.area_margins = {0., 0.002};
+  opt.sv_gap_product_steps = 30;
+  opt.diagnostics = true;
+  const auto full = analyze(m, s, opt);
+  require_success(full);
+  REQUIRE(full.diagnostics.has_value());
+  const auto &data = *full.diagnostics;
+  const auto steps = data.checkpoints | std::views::transform(&diagnostic_checkpoint::steps);
+  constexpr std::array expected_steps{1000, 2000, 2718, 5000, 10000, 20000, 27180};
+  REQUIRE(std::ranges::equal(steps, expected_steps));
+  const auto bits = [](double value) { return std::bit_cast<std::uint64_t>(value); };
+  const auto &final = data.checkpoints.back();
+  const auto &prefix = data.checkpoints[2];
+  REQUIRE(full.min_beta2_prefix.has_value());
+  REQUIRE(full.sv_gap_min_prefix.has_value());
+  REQUIRE(full.sv_gap_min_final.has_value());
+  CHECK(std::ranges::equal(final.lyapunov_exponents, full.lyapunov_exponents, {}, bits, bits));
+  CHECK(bits(final.min_beta1) == bits(*full.min_beta1));
+  CHECK(bits(final.min_beta2) == bits(*full.min_beta2));
+  CHECK(bits(final.sv_gap_min) == bits(*full.sv_gap_min_final));
+  CHECK(bits(prefix.min_beta2) == bits(*full.min_beta2_prefix));
+  CHECK(bits(prefix.sv_gap_min) == bits(*full.sv_gap_min_prefix));
+  for (std::size_t k = 0; k < opt.area_margins.size(); ++k)
+  {
+    CHECK(prefix.area_gaps[k] == full.area_gaps[k].prefix);
+    CHECK(final.area_gaps[k] == full.area_gaps[k].final);
+  }
+
+  for (const auto &checkpoint : data.checkpoints)
+  {
+    CAPTURE(checkpoint.steps);
+    auto shorter_opt = opt;
+    shorter_opt.n_steps = checkpoint.steps;
+    shorter_opt.window_length = 0;
+    shorter_opt.diagnostics = false;
+    const auto shorter = analyze(m, s, shorter_opt);
+    require_success(shorter);
+    CHECK_FALSE(shorter.diagnostics.has_value());
+    CHECK(std::ranges::equal(checkpoint.lyapunov_exponents, shorter.lyapunov_exponents, {}, bits, bits));
+    CHECK_THAT(checkpoint.min_beta1, Catch::Matchers::WithinRel(*shorter.min_beta1, 1e-12));
+    CHECK_THAT(checkpoint.min_beta2, Catch::Matchers::WithinRel(*shorter.min_beta2, 1e-12));
+    REQUIRE(shorter.sv_gap_min_final.has_value());
+    CHECK(bits(checkpoint.sv_gap_min) == bits(*shorter.sv_gap_min_final));
+    for (std::size_t k = 0; k < opt.area_margins.size(); ++k)
+      CHECK(checkpoint.area_gaps[k] == shorter.area_gaps[k].final);
+  }
+
+  REQUIRE(data.area_increment.size() == static_cast<std::size_t>(opt.window_length));
+  double sum = 0., magnitude = 0.;
+  for (const double increment : data.area_increment)
+  {
+    sum += increment;
+    magnitude += std::abs(increment);
+  }
+  const auto &window = data.checkpoints[3];
+  REQUIRE(window.steps == opt.window_length);
+  const auto &le = window.lyapunov_exponents;
+  // Allow float rounding per increment and rounding in the double sums.
+  const double tolerance = std::numeric_limits<float>::epsilon() * magnitude / window.steps + 1e-12;
+  CHECK_THAT(sum / window.steps, Catch::Matchers::WithinAbs(le[0] + le[1], tolerance));
+
+  REQUIRE(data.sv_gap_blocks.size() == static_cast<std::size_t>(opt.window_length / opt.sv_gap_product_steps));
+  auto state = full.window_start;
+  analysis_detail::jacobian_product product(m.B);
+  for (const double gap : data.sv_gap_blocks)
+  {
+    for (std::int64_t step = 0; step < opt.sv_gap_product_steps; ++step)
+    {
+      const auto j = m.jacobian(state);
+      product.push(j.c, j.d);
+      state = m.step(state);
+    }
+    CHECK(bits(gap) == bits(product.gap()));
+    product.reset();
+  }
+}
+
+TEST_CASE("Diagnostics window series agree with saddle fixed point eigenvectors", "[analysis]")
+{
+  // The origin is exact. The multipliers are 2, 0.75 and 0.5.
+  const auto m = cubic(3.25, -2.875, 0.75);
+  constexpr vec3 fixed{};
+  REQUIRE(m.step(fixed) == fixed);
+  auto opt = options(1000);
+  opt.window_length = 128;
+  opt.diagnostics = true;
+  const auto a = analyze(m, fixed, opt);
+  require_success(a);
+  REQUIRE(a.diagnostics.has_value());
+  const auto &data = *a.diagnostics;
+  constexpr double mu3 = 0.5;
+  const auto j = m.jacobian(fixed);
+  vec3 normal{m.B / mu3, mu3 - j.d, 1.};
+  vec3 e_ss{1., mu3, mu3 * mu3};
+  normalize(normal);
+  normalize(e_ss);
+  const double expected_sin = std::abs(dot(normal, e_ss));
+  const double expected_area = std::log(2. * 0.75);
+  const double expected_stretch = std::log(2.);
+  // Compare the window samples at their stored float precision.
+  for (const auto &[series, expected] : std::array{std::pair{&data.area_increment, expected_area},
+                                                   std::pair{&data.stretch_u, expected_stretch}, std::pair{&data.sin_beta2, expected_sin}})
+  {
+    REQUIRE(series->size() == static_cast<std::size_t>(opt.window_length));
+    CHECK(std::ranges::all_of(*series, [expected](float value) { return value == static_cast<float>(expected); }));
+  }
+  REQUIRE(data.sin_beta1.size() == static_cast<std::size_t>(opt.window_length));
+  const auto &final = data.checkpoints.back();
+  CHECK_THAT(final.lyapunov_exponents[0], Catch::Matchers::WithinAbs(expected_stretch, 1e-12));
+  CHECK_THAT(final.lyapunov_exponents[0] + final.lyapunov_exponents[1], Catch::Matchers::WithinAbs(expected_area, 1e-12));
+  CHECK_THAT(std::sin(final.min_beta2), Catch::Matchers::WithinAbs(expected_sin, 1e-12));
+}
+
+TEST_CASE("Diagnostics handle an empty prefix and disabled angle and product checks", "[analysis]")
+{
+  auto opt = options(9);
+  opt.window_length = opt.n_steps;
+  opt.area_margins = {0.};
+  opt.diagnostics = true;
+  opt.angles = false;
+  const auto a = analyze(reference_maps[0], sv_gap_start, opt);
+  REQUIRE(a.orbit_status == status::success);
+  REQUIRE(a.diagnostics.has_value());
+  const auto &data = *a.diagnostics;
+  CHECK(data.sin_beta1.empty());
+  CHECK(data.sin_beta2.empty());
+  CHECK(data.sv_gap_blocks.empty());
+  REQUIRE(data.checkpoints.size() == 2);
+  CHECK(data.checkpoints.front().steps == 0);
+  CHECK(std::isnan(data.checkpoints.front().lyapunov_exponents[0]));
+  CHECK(data.checkpoints.front().area_gaps == std::vector<std::int64_t>{0});
+  CHECK(data.checkpoints.back().steps == opt.n_steps);
+  for (const auto &checkpoint : data.checkpoints)
+  {
+    CHECK(std::isnan(checkpoint.min_beta1));
+    CHECK(std::isnan(checkpoint.min_beta2));
+    CHECK(std::isnan(checkpoint.sv_gap_min));
   }
 }
 

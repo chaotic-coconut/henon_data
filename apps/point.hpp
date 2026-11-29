@@ -59,6 +59,7 @@ namespace henon_data
       pilot_options.window_length = 0;
       pilot_options.histogram_bins = 0;
       pilot_options.sv_gap_product_steps = 0;
+      pilot_options.diagnostics = false;
       const auto pilot = label_detail::run_analysis(task.m, task.s0, std::move(pilot_options), cfg.labels, label_detail::run_role::pilot);
       if (label_detail::confirmation_candidate(pilot.label))
       {
@@ -67,6 +68,7 @@ namespace henon_data
       }
     }
     const auto role = decides_label ? label_detail::run_role::decides_label : label_detail::run_role::pilot;
+    opt.diagnostics = true;
     return {static_cast<std::int32_t>(i),
             static_cast<std::int32_t>(j),
             static_cast<std::int32_t>(attempt),
@@ -112,8 +114,10 @@ namespace henon_data
                                                   attempt, n_steps, window_length, histogram_bins));
     const auto points = output_detail::points_batch(output_cfg, rows, metadata);
     const auto windows = output_detail::windows_batch(output_cfg, rows, metadata);
+    const auto diagnostics = output_detail::diagnostics_batch(rows.front(), metadata);
     std::filesystem::create_directories(out_dir);
     output_detail::write_file(out_dir / "windows.parquet", *windows, true);
+    output_detail::write_file(out_dir / "diagnostics.parquet", *diagnostics, false);
     output_detail::write_file(out_dir / "points.parquet", *points, false);
   }
 } // namespace henon_data

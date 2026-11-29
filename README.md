@@ -142,7 +142,27 @@ build/henon_point <run_dir> <i> <j> <attempt> <n_steps> <window_length> <histogr
 The point tool reads the stored config in `run_dir`. Supply zero-based indices,
 the measured step count, a positive `window_length`, and the histogram bin count.
 Use zero bins to disable histograms. The tool enables angles and writes
-`points.parquet` and `windows.parquet` to `out_dir`.
+`points.parquet`, `windows.parquet`, and `diagnostics.parquet` to `out_dir`.
 At the label horizon H, the point tool gives the same label and flags
 as the generator. At other step counts, it reports the PH rule result
 without the checks. Then regime 3 can appear with null flags.
+
+`diagnostics.parquet` has one row with `i`, `j`, `attempt`, and these list columns.
+
+| Column | Values |
+|---|---|
+| `area_increment`, `stretch_u` | Log-area growth in E^cu and log stretch of the leading vector at each window step |
+| `sin_beta1`, `sin_beta2` | Sines of the two angles at the start of each window step |
+| `sv_gap_blocks` | Singular-value gap for each complete aligned product in the window |
+| `checkpoint_steps` | Measured step counts for the checkpoints, in order |
+| `checkpoint_le1`, `checkpoint_le2`, `checkpoint_le3` | Lyapunov exponents through each checkpoint |
+| `checkpoint_min_beta1`, `checkpoint_min_beta2` | Minimum angles through each checkpoint, in radians |
+| `checkpoint_sv_gap_min` | Minimum gap over products that end by each checkpoint, or NaN before the first product |
+| `checkpoint_area_gap_<k>` | Longest record gaps in steps for area margin slot `k`, or a null list if the run skips that margin |
+
+Index `i` in a window series refers to the step from the state after `i` measured steps
+to the state after `i + 1` measured steps. The angle values are raw. The label drops an
+angle whose Lyapunov gap is unresolved. `sv_gap_blocks` is empty when products are off.
+The checkpoints include counts of 1, 2, or 5 times a power of ten from 1,000 up to the run length.
+They also include the prefix and full run, with duplicate counts removed.
+An escaped orbit has empty series and no checkpoints.

@@ -74,6 +74,23 @@ namespace henon_data::output_detail
       add(name, unwrap(builder.Finish()));
     }
 
+    template <class Builder, class Values>
+    void list_column(const std::string &name, const Values &values, bool present = true)
+    {
+      const auto items = std::make_shared<Builder>();
+      arrow::ListBuilder builder(arrow::default_memory_pool(), items);
+      if (present)
+      {
+        check(builder.Append());
+        check(items->Reserve(static_cast<std::int64_t>(std::ranges::size(values))));
+        for (const auto value : values)
+          items->UnsafeAppend(value);
+      }
+      else
+        check(builder.AppendNull());
+      add(name, unwrap(builder.Finish()));
+    }
+
     void add(const std::string &name, std::shared_ptr<arrow::Array> array)
     {
       fields.push_back(arrow::field(name, array->type()));
@@ -175,6 +192,41 @@ namespace henon_data::output_detail
       check(values.AppendValues(row->labelled.result.window));
     b.add("series",
           unwrap(arrow::FixedSizeListArray::FromArrays(unwrap(values.Finish()), static_cast<std::int32_t>(cfg.analysis.window_length))));
+    return b.finish(metadata);
+  }
+
+  inline std::shared_ptr<arrow::RecordBatch> diagnostics_batch(const task_result &row,
+                                                               const std::shared_ptr<arrow::KeyValueMetadata> &metadata)
+  {
+    batch_builder b;
+    b.rows.push_back(&row);
+    b.column<arrow::Int32Builder>("i", [](const auto &r) { return r.i; });
+    b.column<arrow::Int32Builder>("j", [](const auto &r) { return r.j; });
+    b.column<arrow::Int32Builder>("attempt", [](const auto &r) { return r.attempt; });
+    const auto &data = row.labelled.result.diagnostics.value();
+    b.list_column<arrow::FloatBuilder>("area_increment", data.area_increment);
+    b.list_column<arrow::FloatBuilder>("stretch_u", data.stretch_u);
+    b.list_column<arrow::FloatBuilder>("sin_beta1", data.sin_beta1);
+    b.list_column<arrow::FloatBuilder>("sin_beta2", data.sin_beta2);
+    b.list_column<arrow::DoubleBuilder>("sv_gap_blocks", data.sv_gap_blocks);
+    b.list_column<arrow::Int64Builder>("checkpoint_steps", data.checkpoints | std::views::transform(&diagnostic_checkpoint::steps));
+    for (const auto [c, name] : std::array{"checkpoint_le1", "checkpoint_le2", "checkpoint_le3"} | std::views::enumerate)
+      b.list_column<arrow::DoubleBuilder>(name,
+                                          data.checkpoints | std::views::transform([c](const auto &p) { return p.lyapunov_exponents[c]; }));
+    b.list_column<arrow::DoubleBuilder>("checkpoint_min_beta1",
+                                        data.checkpoints | std::views::transform(&diagnostic_checkpoint::min_beta1));
+    b.list_column<arrow::DoubleBuilder>("checkpoint_min_beta2",
+                                        data.checkpoints | std::views::transform(&diagnostic_checkpoint::min_beta2));
+    b.list_column<arrow::DoubleBuilder>("checkpoint_sv_gap_min",
+                                        data.checkpoints | std::views::transform(&diagnostic_checkpoint::sv_gap_min));
+    std::size_t measured_margin = 0;
+    for (const auto [slot, check] : row.labelled.area_checks | std::views::enumerate)
+    {
+      const auto gaps = data.checkpoints | std::views::transform([measured_margin](const auto &p) { return p.area_gaps[measured_margin]; });
+      b.list_column<arrow::Int64Builder>(std::format("checkpoint_area_gap_{}", slot), gaps, check.has_value());
+      if (check)
+        ++measured_margin;
+    }
     return b.finish(metadata);
   }
 
