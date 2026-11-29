@@ -253,6 +253,9 @@ namespace henon_data::output_detail
       b.list_column<arrow::DoubleBuilder>(std::format("checkpoint_sv_gap_rate_min_{}", length),
                                           data.checkpoints |
                                               std::views::transform([i](const auto &p) { return p.sv_windows[i].min_gap_rate; }));
+      b.list_column<arrow::DoubleBuilder>(std::format("checkpoint_sv_ecu_rate_min_{}", length),
+                                          data.checkpoints |
+                                              std::views::transform([i](const auto &p) { return p.sv_windows[i].min_ecu_rate; }));
     }
     b.list_column<arrow::DoubleBuilder>("checkpoint_area_drawdown",
                                         data.checkpoints | std::views::transform([](const auto &p) { return p.area.drawdown; }));

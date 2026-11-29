@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_exception.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <arrow/api.h>
 #include <arrow/io/api.h>
@@ -14,6 +15,7 @@
 #include <cmath>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <numeric>
 #include <sstream>
 #include <string_view>
@@ -615,7 +617,7 @@ TEST_CASE("Point recomputation reproduces stored tasks and supplies extra histog
         REQUIRE(extra_points->num_rows() == 1);
         REQUIRE(extra_windows->num_rows() == 1);
         REQUIRE(diagnostics->num_rows() == 1);
-        CHECK(diagnostics->num_columns() == 36);
+        CHECK(diagnostics->num_columns() == 40);
         CHECK(column<arrow::Int32Array>(diagnostics, "i")->Value(0) == i);
         CHECK(column<arrow::Int32Array>(diagnostics, "j")->Value(0) == j);
         CHECK(column<arrow::Int32Array>(diagnostics, "attempt")->Value(0) == attempt);
@@ -677,6 +679,7 @@ TEST_CASE("Point recomputation reproduces stored tasks and supplies extra histog
           for (const auto &[name, member] : {
                    std::pair{"checkpoint_sv_area_rate_min", &sv_window_statistics::min_area_rate},
                    std::pair{"checkpoint_sv_gap_rate_min", &sv_window_statistics::min_gap_rate},
+                   std::pair{"checkpoint_sv_ecu_rate_min", &sv_window_statistics::min_ecu_rate},
                })
           {
             const auto list = column<arrow::ListArray>(diagnostics, std::format("{}_{}", name, length));
@@ -731,6 +734,31 @@ TEST_CASE("Point recomputation reproduces stored tasks and supplies extra histog
   }
   REQUIRE(checked_rows == 8);
   REQUIRE(checked_histograms);
+
+  using Catch::Matchers::ContainsSubstring;
+  using Catch::Matchers::MessageMatches;
+  using Catch::Matchers::StartsWith;
+  const auto rejected = root / "rejected";
+  const auto missing = root / "missing";
+  REQUIRE(std::filesystem::create_directories(missing / "points"));
+  REQUIRE(std::filesystem::copy_file(root / "config.toml", missing / "config.toml"));
+  const auto metadata = make_metadata(cfg, build);
+  REQUIRE(metadata->Delete("ph_checks").ok());
+  output_detail::write_file(missing / "points/part-00000.parquet", *output_detail::points_batch(cfg, {}, metadata), false);
+  CHECK_THROWS_MATCHES(write_point(missing, 0, 0, 0, cfg.analysis.n_steps, cfg.analysis.window_length, 0, rejected, build, progress),
+                       std::runtime_error, MessageMatches(StartsWith("incompatible run:") && ContainsSubstring("<missing>")));
+
+  auto changed = cfg.text;
+  changed.insert(changed.find("[output]"), "area_rate_min = 0.002\n");
+  {
+    std::ofstream config_file(root / "config.toml");
+    config_file << changed;
+    REQUIRE(config_file.good());
+  }
+  CHECK_THROWS_MATCHES(write_point(root, 0, 0, 0, cfg.analysis.n_steps, cfg.analysis.window_length, 0, rejected, build, progress),
+                       std::runtime_error,
+                       MessageMatches(StartsWith("incompatible run:") && ContainsSubstring("0.001") && ContainsSubstring("0.002")));
+  CHECK_FALSE(std::filesystem::exists(rejected));
 }
 
 TEST_CASE("Point flags follow the label horizon", "[generator]")

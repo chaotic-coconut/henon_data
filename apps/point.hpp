@@ -79,6 +79,8 @@ namespace henon_data
     const auto cfg = load_config(run_dir / "config.toml");
     if (window_length == 0)
       throw std::runtime_error("window_length must be positive to write windows.parquet");
+    const auto metadata = make_metadata(cfg, build);
+    const auto expected_checks = output_detail::unwrap(metadata->Get("ph_checks"));
     std::optional<std::string> stored_hash;
     for (const auto &entry : std::filesystem::directory_iterator(run_dir / "points"))
     {
@@ -86,10 +88,14 @@ namespace henon_data
         continue;
       const auto source = output_detail::unwrap(arrow::io::ReadableFile::Open(entry.path().string()));
       const auto footer = parquet::ReadMetaData(source);
-      const auto metadata = footer->key_value_metadata();
-      if (!metadata)
-        throw std::runtime_error("run points file has no metadata");
-      stored_hash = output_detail::unwrap(metadata->Get("git_hash"));
+      const auto stored_metadata = footer->key_value_metadata();
+      const auto stored_checks =
+          stored_metadata ? stored_metadata->Get("ph_checks") : arrow::Result<std::string>(arrow::Status::KeyError("ph_checks"));
+      if (!stored_checks.ok() || *stored_checks != expected_checks)
+        throw std::runtime_error(
+            std::format("incompatible run: stored ph_checks {}, expected {}. Regenerate the run or use the henon_point build that made it.",
+                        stored_checks.ok() ? *stored_checks : "<missing>", expected_checks));
+      stored_hash = output_detail::unwrap(stored_metadata->Get("git_hash"));
       break;
     }
     if (!stored_hash)
@@ -103,7 +109,6 @@ namespace henon_data
     output_cfg.analysis.window_length = window_length;
     output_cfg.analysis.histogram_bins = histogram_bins;
     output_cfg.analysis.angles = true;
-    const auto metadata = make_metadata(output_cfg, build);
     metadata->Append("point_request", std::format("i={},j={},attempt={},n_steps={},window_length={},histogram_bins={},angles=true", i, j,
                                                   attempt, n_steps, window_length, histogram_bins));
     const auto points = output_detail::points_batch(output_cfg, rows, metadata);

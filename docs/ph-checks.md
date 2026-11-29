@@ -125,11 +125,19 @@ A minimum near zero shows a product with no separation of s2 and s3.
 
 For each area window length L, start a Jacobian product after 0, d, 2d, ...
 measured steps, with d = max(1, floor(L / 8)). A product enters the checkpoint
-minima only after all L factors have arrived. The tool records the minima of
-ln(s1 s2) / L = ln abs(B) - (ln s3) / L and ln(s2 / s3) / L. Both are NaN
-before the first window finishes.
+minima only after all L factors have arrived. The tool records the minimum
+best-plane rate ln(s1 s2) / L and the minimum clamped gap rate
+max(0, ln s2 - ln s3) / L. It also records the minimum E^cu rate G_L / L over
+those same windows in `checkpoint_sv_ecu_rate_min_{L}`, a list of doubles.
+All three minima are NaN before the first window finishes.
 
-On each product, ln(s1 s2) is the largest log-area gain over all planes. It
-bounds G_L for E^cu on that window. The subset of sampled products therefore
-has a minimum at least as large as the minimum over all E^cu windows of length L.
+The E^cu minima over all starts and over the singular-value starts differ
+because of sampling. Use the E^cu minimum over the singular-value starts to
+compare with the best-plane minimum. On each matched window, ln(s1 s2) is the
+largest log-area gain over all planes, so it bounds G_L for E^cu.
 The generator computes only the configured aligned gap products.
+
+`henon_point` checks the stored `ph_checks` metadata against the run's
+`config.toml`. If the strings differ or the metadata is missing, it exits
+with status 1 and an `incompatible run:` error. Regenerate the run or use the
+`henon_point` build that made it. A different Git hash alone gives a warning.

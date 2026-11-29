@@ -1289,6 +1289,7 @@ TEST_CASE("Every sampled singular-value product bounds the area of E^cu", "[anal
   for (std::int64_t k = 0; k < opt.n_relax; ++k)
     forward.step(m, m.jacobian(forward.state));
   const double log_abs_B = std::log(std::abs(m.B));
+  analysis_detail::area_window_tracker area(opt.area_windows);
   std::vector<double> prefix_sum(steps + 1);
   std::vector<jac> jacobians;
   for (std::int64_t k = 1; k <= steps; ++k)
@@ -1296,7 +1297,8 @@ TEST_CASE("Every sampled singular-value product bounds the area of E^cu", "[anal
     const auto j = m.jacobian(forward.state);
     jacobians.push_back(j);
     const auto norms = forward.step(m, j);
-    prefix_sum[k] = prefix_sum[k - 1] + (log_abs_B + std::log(norms[1]));
+    area.push(log_abs_B + std::log(norms[1]));
+    prefix_sum[k] = area.sum();
   }
 
   for (const auto length : area_lengths)
@@ -1306,7 +1308,7 @@ TEST_CASE("Every sampled singular-value product bounds the area of E^cu", "[anal
     const auto stride = length / 8;
     for (std::int64_t k = 1; k <= steps; ++k)
     {
-      const auto window = tracker.push(jacobians[k - 1]);
+      const auto window = tracker.push(jacobians[k - 1], prefix_sum[k - 1], prefix_sum[k]);
       const bool expected = k >= length && (k - length) % stride == 0;
       if (window.has_value() != expected)
       {
@@ -1316,7 +1318,9 @@ TEST_CASE("Every sampled singular-value product bounds the area of E^cu", "[anal
       if (window)
       {
         CAPTURE(k);
-        CHECK(prefix_sum[k] - prefix_sum[k - length] <= window->log_area + 1e-9);
+        const auto gain = prefix_sum[k] - prefix_sum[k - length];
+        CHECK(std::bit_cast<std::uint64_t>(window->log_ecu) == std::bit_cast<std::uint64_t>(gain));
+        CHECK(gain <= window->log_area + 1e-9);
       }
     }
   }
@@ -1325,6 +1329,8 @@ TEST_CASE("Every sampled singular-value product bounds the area of E^cu", "[anal
 TEST_CASE("Point diagnostics reproduce reference singular-value window minima", "[analysis][sv-windows]")
 {
   constexpr std::int64_t counts[]{3218, 1605, 793, 393};
+  constexpr double ecu_rates[2][4]{{0.0065209451656633062, 0.012778649747838359, 0.014698159173548447, 0.015636735574160524},
+                                   {-0.0064950953566884099, -0.0035636825295164839, 0.00012559043973921292, 0.0021970658873619298}};
   constexpr double area_rates[2][4]{{9.415184381e-03, 1.366768722e-02, 1.513252970e-02, 1.566752409e-02},
                                     {-5.155669080e-03, -2.942514020e-03, 7.345825497e-04, 2.642843609e-03}};
   constexpr double gap_rates[2][4]{{3.478626858e-01, 3.600508023e-01, 3.657257393e-01, 3.691886046e-01},
@@ -1351,11 +1357,16 @@ TEST_CASE("Point diagnostics reproduce reference singular-value window minima", 
         CHECK(s.count == (checkpoint.steps < length ? 0 : 1 + (checkpoint.steps - length) / (length / 8)));
         if (s.count == 0)
         {
+          CHECK(std::isnan(s.min_ecu_rate));
           CHECK(std::isnan(s.min_area_rate));
           CHECK(std::isnan(s.min_gap_rate));
         }
         else
-          CHECK(checkpoint.area.windows[i].min_rate <= s.min_area_rate + 1e-12);
+        {
+          CHECK(checkpoint.area.windows[i].min_rate <= s.min_ecu_rate);
+          CHECK(s.min_ecu_rate <= s.min_area_rate + 1e-9);
+          CHECK(s.min_gap_rate >= 0.);
+        }
       }
     }
     for (std::size_t i = 0; i < area_lengths.size(); ++i)
@@ -1363,6 +1374,7 @@ TEST_CASE("Point diagnostics reproduce reference singular-value window minima", 
       CAPTURE(area_lengths[i]);
       const auto &s = checkpoints.back().sv_windows[i];
       CHECK(s.count == counts[i]);
+      CHECK_THAT(s.min_ecu_rate, Catch::Matchers::WithinAbs(ecu_rates[p][i], 1e-12));
       CHECK_THAT(s.min_area_rate, Catch::Matchers::WithinAbs(area_rates[p][i], 1e-9));
       CHECK_THAT(s.min_gap_rate, Catch::Matchers::WithinAbs(gap_rates[p][i], 1e-9));
     }
@@ -1372,4 +1384,18 @@ TEST_CASE("Point diagnostics reproduce reference singular-value window minima", 
       CHECK_THAT(a.area_final.windows[2].min_rate, Catch::Matchers::WithinAbs(-2.318679144e-03, 1e-11));
     }
   }
+}
+
+TEST_CASE("Point diagnostics clamp the zero gap of the origin", "[analysis][sv-windows]")
+{
+  auto opt = options(5000);
+  opt.angles = false;
+  opt.diagnostics = true;
+  opt.area_windows = {500};
+  // J^500 = B^166 J^2, so the two smaller singular values are equal.
+  const auto a = analyze(quadratic(0., 0., 0.7), {}, opt);
+  REQUIRE(a.orbit_status == status::success);
+  const auto &stats = a.diagnostics->checkpoints.back().sv_windows.front();
+  REQUIRE(stats.count > 0);
+  CHECK(stats.min_gap_rate == 0.);
 }

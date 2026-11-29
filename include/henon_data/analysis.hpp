@@ -100,6 +100,7 @@ namespace henon_data
   {
     double min_area_rate = std::numeric_limits<double>::quiet_NaN();
     double min_gap_rate = std::numeric_limits<double>::quiet_NaN();
+    double min_ecu_rate = std::numeric_limits<double>::quiet_NaN();
     std::int64_t count = 0;
   };
 
@@ -180,6 +181,8 @@ namespace henon_data
         }
       }
 
+      double sum() const { return sum_; }
+
       area_statistics statistics() const
       {
         area_statistics result{{}, drawdown_};
@@ -225,6 +228,7 @@ namespace henon_data
       {
         double log_area;
         double log_gap;
+        double log_ecu;
       };
 
       sv_window_tracker(std::int64_t length, double B)
@@ -234,15 +238,16 @@ namespace henon_data
         products_.reserve(capacity_);
       }
 
-      std::optional<completed_window> push(const jac &j)
+      std::optional<completed_window> push(const jac &j, double area_before, double area_after)
       {
         if (until_start_ == 0)
         {
           // At this stride the oldest product has finished before its slot is needed again.
           if (next_slot_ == products_.size())
-            products_.emplace_back(B_);
+            products_.emplace_back(jacobian_product{B_});
           else
-            products_[next_slot_].reset();
+            products_[next_slot_].product.reset();
+          products_[next_slot_].area_start = area_before;
           if (++next_slot_ == capacity_)
             next_slot_ = 0;
           until_start_ = stride_;
@@ -250,7 +255,7 @@ namespace henon_data
         --until_start_;
 
         std::optional<completed_window> completed;
-        for (auto &product : products_)
+        for (auto &[product, area_start] : products_)
         {
           if (product.steps() == length_)
             continue;
@@ -258,11 +263,14 @@ namespace henon_data
           if (product.steps() == length_)
           {
             const auto logs = product.log_singular_values();
-            completed = completed_window{log_det_ - logs[2], logs[1] - logs[2]};
+            // Equal singular values can give a slightly negative gap after rounding.
+            completed = completed_window{log_det_ - logs[2], std::max(0., logs[1] - logs[2]), area_after - area_start};
             const double area_rate = completed->log_area / length_;
             const double gap_rate = completed->log_gap / length_;
+            const double ecu_rate = completed->log_ecu / length_;
             statistics_.min_area_rate = statistics_.count == 0 ? area_rate : std::min(statistics_.min_area_rate, area_rate);
             statistics_.min_gap_rate = statistics_.count == 0 ? gap_rate : std::min(statistics_.min_gap_rate, gap_rate);
+            statistics_.min_ecu_rate = statistics_.count == 0 ? ecu_rate : std::min(statistics_.min_ecu_rate, ecu_rate);
             ++statistics_.count;
           }
         }
@@ -272,10 +280,16 @@ namespace henon_data
       const sv_window_statistics &statistics() const { return statistics_; }
 
     private:
+      struct product_slot
+      {
+        jacobian_product product;
+        double area_start = 0.;
+      };
+
       std::int64_t length_, stride_;
       std::size_t capacity_;
       double B_, log_det_;
-      std::vector<jacobian_product> products_;
+      std::vector<product_slot> products_;
       std::size_t next_slot_ = 0;
       std::int64_t until_start_ = 0;
       sv_window_statistics statistics_;
@@ -355,8 +369,11 @@ namespace henon_data
         sum_u_ += log_norm_u;
         const double log_norm_cu = std::log(norms[1]);
         sum_cu_ += log_norm_cu;
+        double area_before = 0.;
         if (area_)
         {
+          if constexpr (Diagnostics)
+            area_before = area_->sum();
           // The cofactor map on the unit normal gives the stretch in E^cu.
           area_->push(log_abs_B_ + log_norm_cu);
           if (measured_step + 1 == prefix_)
@@ -390,7 +407,7 @@ namespace henon_data
         if constexpr (Diagnostics)
         {
           for (auto &window : sv_windows_)
-            window.push(j);
+            window.push(j, area_before, area_->sum());
           save_checkpoint(measured_step + 1);
         }
       }

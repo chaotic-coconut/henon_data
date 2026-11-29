@@ -149,6 +149,10 @@ The point tool reads the stored config in `run_dir`. Supply zero-based indices,
 the measured step count (at least 10 times the largest area window), a positive `window_length`, and the histogram bin count.
 Use zero bins to disable histograms. The tool enables angles and writes
 `points.parquet`, `windows.parquet`, and `diagnostics.parquet` to `out_dir`.
+The stored `ph_checks` metadata must match what this build writes for the config.
+If it differs or is missing, the tool exits with status 1 and an `incompatible run:`
+error. Regenerate the run or use the `henon_point` build that made it. A different
+Git hash alone gives a warning.
 The stored row comes from the generator's last run for that pixel.
 Its `n_steps` column gives the length of that run: the pilot length,
 or H for a PH or hyperbolic pilot label. When generation used angles, a point
@@ -173,7 +177,9 @@ config has angles off and point diagnostics enable them.
 | `checkpoint_area_nonpos_{L}` | Count of L-step windows with nonpositive gain through each checkpoint |
 | `checkpoint_area_drawdown` | Drawdown through each checkpoint |
 | `area_rate_argmin_{L}` | First end step of a minimum-rate window (int64), or null if no window finished |
-| `checkpoint_sv_area_rate_min_{L}`, `checkpoint_sv_gap_rate_min_{L}` | Minimum best-plane log-area rate and log-gap rate over complete L-step products, or NaN before the first product |
+| `checkpoint_sv_area_rate_min_{L}` | Minimum best-plane log-area rate over complete L-step products, or NaN before the first product |
+| `checkpoint_sv_ecu_rate_min_{L}` | Minimum E^cu log-area rate over the same products (list of double), or NaN before the first product |
+| `checkpoint_sv_gap_rate_min_{L}` | Minimum of max(0, ln s2 − ln s3) / L over complete L-step products, or NaN before the first product |
 
 Index `i` in `area_increment`, `stretch_u`, `sin_beta1` and `sin_beta2` refers to the
 step from the state after `i` measured steps to the state after `i + 1` measured steps.
