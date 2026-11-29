@@ -14,6 +14,7 @@ segment = 1000000
 angles = true
 histogram_bins = 0
 window_length = 4096
+sv_gap_product_steps = 30
 [labels]
 le_zero = 1e-3
 beta_min = 1e-4
