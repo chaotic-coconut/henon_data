@@ -143,9 +143,13 @@ The point tool reads the stored config in `run_dir`. Supply zero-based indices,
 the measured step count, a positive `window_length`, and the histogram bin count.
 Use zero bins to disable histograms. The tool enables angles and writes
 `points.parquet`, `windows.parquet`, and `diagnostics.parquet` to `out_dir`.
-At the label horizon H, the point tool gives the same label and flags
-as the generator. At other step counts, it reports the PH rule result
-without the checks. Then regime 3 can appear with null flags.
+The stored row comes from the generator's last run for that pixel.
+Its `n_steps` column gives the length of that run: the pilot length,
+or H for a PH or hyperbolic pilot label. A point request with that
+`n_steps` gives the same label and flags as the stored row.
+The point tool runs the uniformity checks only at H and only for a PH
+or hyperbolic pilot label. Other requests report the PH rule result
+with null flags. Then regime 3 can appear with null flags.
 
 `diagnostics.parquet` has one row with `i`, `j`, `attempt`, and these list columns.
 
@@ -160,8 +164,11 @@ without the checks. Then regime 3 can appear with null flags.
 | `checkpoint_sv_gap_min` | Minimum gap over products that end by each checkpoint, or NaN before the first product |
 | `checkpoint_area_gap_<k>` | Longest record gaps in steps for area margin slot `k`, or a null list if the run skips that margin |
 
-Index `i` in a window series refers to the step from the state after `i` measured steps
-to the state after `i + 1` measured steps. The angle values are raw. The label drops an
+Index `i` in `area_increment`, `stretch_u`, `sin_beta1` and `sin_beta2` refers to the
+step from the state after `i` measured steps to the state after `i + 1` measured steps.
+Entry `k` of `sv_gap_blocks` is the product over the steps with indices `kL` to
+`(k + 1)L - 1`, where `L` is `sv_gap_product_steps`.
+The angle values are raw. The label drops an
 angle whose Lyapunov gap is unresolved. `sv_gap_blocks` is empty when products are off.
 The checkpoints include counts of 1, 2, or 5 times a power of ten from 1,000 up to the run length.
 They also include the prefix and full run, with duplicate counts removed.
